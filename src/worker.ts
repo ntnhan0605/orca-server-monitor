@@ -3,6 +3,7 @@
 import type { OrcaWorkerApi } from 'orca/worker'
 import { collect, run } from './collect.ts'
 import { listHosts } from './hosts.ts'
+import { createMonitor } from './monitor.ts'
 import type { Snapshot } from './protocol.ts'
 import { isValidTarget } from './target.ts'
 
@@ -65,6 +66,9 @@ export async function readChoice(
   return { base, selected: valid ? String(choice.target) : base }
 }
 
+const STATUS_ITEM = 'summary'
+const CHECK_MS = 5000
+
 let stopping = new AbortController()
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -73,17 +77,49 @@ export default function activate(orca: OrcaWorkerApi): void {
   const refresh = createRefresher((target, signal) =>
     collect(target, { signal: AbortSignal.any([signal, stopped]) })
   )
+  const runHere: typeof run = (file, args, options) =>
+    run(file, args, { ...options, signal: stopped })
+
+  // Orca keeps this worker running for the status bar item, so it works with the panel closed.
+  const monitor = createMonitor({
+    refresh: (target, takeOver) => refresh(target, undefined, takeOver),
+    label: async (target) => {
+      const hosts = await listHosts(runHere, (await readChoice(orca)).base, target)
+      const host = hosts.find((entry) => entry.names.includes(target))
+      return host?.label ?? target
+    },
+    update: (item) =>
+      void orca.host.call('statusBar.update', { id: STATUS_ITEM, ...item }).catch(() => {}),
+    log: (message) => orca.log(message)
+  })
+  const followChoice = async (first: boolean) => {
+    const { selected } = await readChoice(orca)
+    // A switch in the panel while the settings were read is newer.
+    if (!first || monitor.target() === null) monitor.follow(selected)
+  }
+  void followChoice(true).catch(() => {})
+  // The panel says which server it switched to; this is the default changing in Settings.
+  const listening = orca.settings.onDidChange(({ key }) => {
+    if (key === 'target') void followChoice(false).catch(() => {})
+  })
+  const timer = setInterval(() => monitor.check(), CHECK_MS)
+  // Only this timer must not keep a test or check process alive.
+  ;(timer as unknown as { unref?: () => void }).unref?.()
+  stopped.addEventListener('abort', () => {
+    clearInterval(timer)
+    listening.dispose()
+    monitor.stop()
+  })
+
   orca.panels.handle('monitor.refresh', async (input, { signal }) => {
     const target = input?.target ?? (await readChoice(orca)).selected
+    if (input?.switched) monitor.follow(target)
     const snapshot = await refresh(target, signal, input?.switched === true)
-    // The reason code only: ssh's own message could carry a server banner.
-    if (snapshot.failure) orca.log(`refresh failed: ${snapshot.failure}`)
+    monitor.accept(snapshot)
     return snapshot
   })
   orca.panels.handle('monitor.hosts', async () => {
     const { base, selected } = await readChoice(orca)
-    const runHere: typeof run = (file, args, options) =>
-      run(file, args, { ...options, signal: stopped })
     return { base, selected, hosts: await listHosts(runHere, base, selected) }
   })
 }

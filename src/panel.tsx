@@ -49,6 +49,7 @@ import type {
   ServerData,
   Snapshot
 } from './protocol.ts'
+import { isBroken, isUnwell } from './summary.ts'
 import { isValidTarget } from './target.ts'
 
 const REFRESH_MS = 10_000
@@ -271,7 +272,7 @@ function TunnelRow({ row }: { row: PortRow }) {
 function Ports({ snapshot }: { snapshot: Snapshot }) {
   const tunnels = snapshot.ports.filter((row) => row.localPort !== null)
   const rest = snapshot.ports.filter((row) => row.localPort === null)
-  const broken = tunnels.filter((row) => row.state === 'dead' || row.state === 'inactive')
+  const broken = tunnels.filter(isBroken)
   const sorted = [...broken, ...tunnels.filter((row) => !broken.includes(row))]
   const noTunnels = snapshot.missing.includes('tunnels')
   return (
@@ -333,8 +334,7 @@ function Ports({ snapshot }: { snapshot: Snapshot }) {
 }
 
 function containerTone(container: Container): Tone {
-  if (container.health === 'unhealthy') return 'danger'
-  if (container.state === 'restarting' || container.state === 'dead') return 'danger'
+  if (isUnwell(container)) return 'danger'
   if (container.health === 'starting' || container.state === 'paused') return 'warning'
   return container.state === 'running' ? 'success' : 'neutral'
 }
