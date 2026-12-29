@@ -1,6 +1,7 @@
 // Keeps the status bar item current for the selected server, with the panel open or closed.
 import type { Snapshot } from './protocol.ts'
-import { loadingItem, NO_SERVER, statusItem, type StatusItem } from './summary.ts'
+import { loadingItem, noServerItem, statusItem, type StatusItem } from './summary.ts'
+import type { Messages } from './text.ts'
 
 const REFRESH_MS = 60_000
 /** 1, 2, 4, then 8 minutes between tries while the server cannot be read. */
@@ -14,6 +15,8 @@ export type MonitorOptions = {
   /** The name people know the server by. */
   label(target: string): Promise<string>
   update(item: StatusItem): void
+  /** The text of the language shown now; call `redraw` when it changes. */
+  text(): Messages
   log(message: string): void
   now?(): number
 }
@@ -26,6 +29,7 @@ export type Monitor = {
   /** Starts a run when one is due. Called every few seconds, so sleep cannot delay it much. */
   check(): void
   target(): string | null
+  redraw(): void
   stop(): void
 }
 
@@ -44,10 +48,10 @@ export function createMonitor(options: MonitorOptions): Monitor {
 
   const draw = () => {
     const next = !target
-      ? NO_SERVER
+      ? noServerItem(options.text())
       : latest
-        ? statusItem(label, latest, lastGoodAt)
-        : loadingItem(label)
+        ? statusItem(options.text(), label, latest, lastGoodAt)
+        : loadingItem(options.text(), label)
     const key = JSON.stringify(next)
     if (stopped || key === drawn) return
     drawn = key
@@ -90,6 +94,9 @@ export function createMonitor(options: MonitorOptions): Monitor {
   return {
     accept,
     target: () => target,
+    redraw: () => {
+      if (target !== null) draw()
+    },
     follow(next) {
       if (stopped || next === target) return
       target = next

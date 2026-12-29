@@ -7,6 +7,7 @@ import {
   Code,
   Collapsible,
   EmptyState,
+  env,
   Field,
   Heading,
   IconButton,
@@ -30,17 +31,7 @@ import {
   type PanelContext,
   type Tone
 } from 'orca'
-import {
-  bytes,
-  clock,
-  cpu,
-  dockerStatus,
-  duration,
-  FAILURE,
-  load,
-  longDuration,
-  MISSING
-} from './format.ts'
+import { bytes, clock, cpu, decimal, duration, longDuration } from './format.ts'
 import type {
   Container,
   HostEntry,
@@ -52,6 +43,7 @@ import type {
 } from './protocol.ts'
 import { isBroken, isUnwell } from './summary.ts'
 import { isValidTarget } from './target.ts'
+import { MESSAGES, pickLanguage, type Messages } from './text.ts'
 
 const REFRESH_MS = 10_000
 
@@ -67,6 +59,15 @@ const saveError = atom(false)
 /** The text of the "other server" field; null while it is closed. */
 const typed = atom<string | null>(null)
 const typedInvalid = atom(false)
+
+/** The Language setting; null until it is read, so no text flashes in the wrong language. */
+const language = atom<string | null>(null)
+const words = (): Messages => MESSAGES[pickLanguage(read(language), env.locale)]
+
+async function readLanguage(): Promise<void> {
+  const value = await settings.get('language').catch(() => undefined)
+  set(language, typeof value === 'string' ? value : 'auto')
+}
 
 let base = ''
 let running: AbortController | null = null
@@ -125,7 +126,7 @@ async function refresh(): Promise<void> {
   set(busy, true)
   try {
     const options = { signal: mine.signal, timeoutMs: 60_000 }
-    const input = { target, switched }
+    const input = { target, switched, locale: env.locale }
     switched = false
     const snapshot = await plugin.request('monitor.refresh', input, options)
     if (running !== mine) return
@@ -174,8 +175,10 @@ export function setup(ctx: PanelContext): () => void {
   ctx.subscriptions.push(
     settings.onDidChange(({ key }) => {
       if (key === 'target') void loadHosts().then(tick, () => {})
+      if (key === 'language') void readLanguage()
     })
   )
+  void readLanguage()
   tick()
   return () => {
     clearInterval(timer)
@@ -189,65 +192,68 @@ export function setup(ctx: PanelContext): () => void {
 const level = (value: number, warning: number, danger: number): Tone | undefined =>
   value >= danger ? 'danger' : value >= warning ? 'warning' : undefined
 
-function hostItems(host: HostStats): KeyValueItem[] {
-  const unknown = 'không đọc được'
+function hostItems(t: Messages, host: HostStats): KeyValueItem[] {
   const usage = (total: number, used: number, warning: number, danger: number) => {
     const percent = Math.round((used / total) * 100)
     const tone = level(percent, warning, danger)
-    return { value: `${bytes(used)} / ${bytes(total)} (${percent}%)`, ...(tone && { tone }) }
+    const value = `${bytes(t, used)} / ${bytes(t, total)} (${percent}%)`
+    return { value, ...(tone && { tone }) }
   }
   const items: KeyValueItem[] = []
   if (host.load) {
     const tone = host.cores ? level(host.load[0] / host.cores, 1, 1.5) : undefined
-    const cores = host.cores ? ` / ${host.cores} nhân` : ''
-    items.push({ label: 'Tải', value: `${load(host.load[0])}${cores}`, ...(tone && { tone }) })
-  } else items.push({ label: 'Tải', value: unknown })
+    const load = decimal(t, host.load[0], 2)
+    const value = host.cores ? t.loadOf(load, host.cores) : load
+    items.push({ label: t.load, value, ...(tone && { tone }) })
+  } else items.push({ label: t.load, value: t.unknownValue })
   items.push(
     host.memTotal && host.memAvailable !== null
       ? { label: 'RAM', ...usage(host.memTotal, host.memTotal - host.memAvailable, 80, 90) }
-      : { label: 'RAM', value: unknown }
+      : { label: 'RAM', value: t.unknownValue }
   )
   if (host.memAvailable !== null) {
-    items.push({ label: 'RAM còn dùng được', value: bytes(host.memAvailable) })
+    items.push({ label: t.ramAvailable, value: bytes(t, host.memAvailable) })
   }
-  if (host.swapTotal === 0) items.push({ label: 'Swap', value: 'không có' })
+  if (host.swapTotal === 0) items.push({ label: 'Swap', value: t.none })
   else if (host.swapTotal && host.swapFree !== null) {
     items.push({ label: 'Swap', ...usage(host.swapTotal, host.swapTotal - host.swapFree, 80, 95) })
-  } else items.push({ label: 'Swap', value: unknown })
+  } else items.push({ label: 'Swap', value: t.unknownValue })
   for (const disk of host.disks ?? []) {
     const tone = level(disk.percent, 85, 95)
-    const value = `${bytes(disk.usedBytes)} / ${bytes(disk.totalBytes)} (${disk.percent}%)`
-    items.push({ label: `Đĩa ${disk.mount}`, value, ...(tone && { tone }) })
+    const value = `${bytes(t, disk.usedBytes)} / ${bytes(t, disk.totalBytes)} (${disk.percent}%)`
+    items.push({ label: `${t.disk} ${disk.mount}`, value, ...(tone && { tone }) })
   }
-  if (!host.disks) items.push({ label: 'Đĩa', value: unknown })
+  if (!host.disks) items.push({ label: t.disk, value: t.unknownValue })
   items.push({
-    label: 'Hoạt động',
-    value: host.uptimeSec === null ? unknown : longDuration(host.uptimeSec)
+    label: t.uptime,
+    value: host.uptimeSec === null ? t.unknownValue : longDuration(t, host.uptimeSec)
   })
   return items
 }
 
-const owner = (row: PortRow) => (row.owners.length > 0 ? row.owners.join(', ') : 'không rõ')
+const owner = (t: Messages, row: PortRow) =>
+  row.owners.length > 0 ? row.owners.join(', ') : t.unknownOwner
 const route = (row: PortRow) => `${row.localPort} → ${row.remotePort ?? '?'}`
 
 /** What is wrong or unusual about a tunnel; `forwarded` rows show their owner instead. */
-function tunnelNote(row: PortRow): { text: string; tone: Tone } {
+function tunnelNote(t: Messages, row: PortRow): { text: string; tone: Tone } {
   switch (row.state) {
     case 'dead':
-      return { text: 'không có gì chạy ở đầu kia', tone: 'danger' }
+      return { text: t.tunnel.dead, tone: 'danger' }
     case 'inactive':
-      return { text: 'có khai báo, máy này chưa mở cổng', tone: 'warning' }
+      return { text: t.tunnel.inactive, tone: 'warning' }
     case 'external':
-      return { text: `tới ${row.remoteHost}`, tone: 'neutral' }
+      return { text: t.tunnel.external(row.remoteHost ?? '?'), tone: 'neutral' }
     case 'unmapped':
-      return { text: 'không rõ cổng đích', tone: 'neutral' }
+      return { text: t.tunnel.unmapped, tone: 'neutral' }
     default:
-      return { text: 'chưa kiểm tra được đầu kia', tone: 'warning' }
+      return { text: t.tunnel.unverified, tone: 'warning' }
   }
 }
 
 function TunnelRow({ row }: { row: PortRow }) {
-  const note = row.state === 'forwarded' ? null : tunnelNote(row)
+  const t = words()
+  const note = row.state === 'forwarded' ? null : tunnelNote(t, row)
   return (
     <ListItem>
       <Row gap="sm" justify="between" wrap>
@@ -262,7 +268,7 @@ function TunnelRow({ row }: { row: PortRow }) {
           </Text>
         ) : (
           <Text size="xs" muted>
-            {owner(row)}
+            {owner(t, row)}
           </Text>
         )}
       </Row>
@@ -271,6 +277,7 @@ function TunnelRow({ row }: { row: PortRow }) {
 }
 
 function Ports({ snapshot }: { snapshot: Snapshot }) {
+  const t = words()
   const tunnels = snapshot.ports.filter((row) => row.localPort !== null)
   const rest = snapshot.ports.filter((row) => row.localPort === null)
   const broken = tunnels.filter(isBroken)
@@ -279,20 +286,20 @@ function Ports({ snapshot }: { snapshot: Snapshot }) {
   return (
     <Stack gap="sm">
       <Row gap="xs">
-        <Heading level={3}>Cổng đang forward</Heading>
+        <Heading level={3}>{t.forwardedPorts}</Heading>
         <Badge>{tunnels.length}</Badge>
-        {broken.length > 0 ? <Badge tone="danger">{`${broken.length} hỏng`}</Badge> : null}
+        {broken.length > 0 ? <Badge tone="danger">{t.brokenCount(broken.length)}</Badge> : null}
       </Row>
       {noTunnels ? (
         <Text size="xs" tone="warning">
-          Không đọc được SSH forward trên máy này.
+          {t.tunnelsUnread}
         </Text>
       ) : tunnels.length === 0 ? (
         <Text size="xs" muted>
-          Máy này không có SSH forward nào tới máy chủ.
+          {t.noTunnels}
         </Text>
       ) : (
-        <List label="Cổng đang forward">
+        <List label={t.forwardedPorts}>
           {sorted.map((row) => (
             <TunnelRow key={row.key} row={row} />
           ))}
@@ -300,31 +307,27 @@ function Ports({ snapshot }: { snapshot: Snapshot }) {
       )}
       {snapshot.missing.includes('ports') ? (
         <Text size="xs" tone="warning">
-          {snapshot.server?.absent.includes('ss')
-            ? 'Máy chủ không có lệnh ss nên không xem được cổng.'
-            : 'Không đọc được danh sách cổng trên máy chủ.'}
+          {snapshot.server?.absent.includes('ss') ? t.noSs : t.portsUnread}
         </Text>
       ) : null}
       {rest.length > 0 ? (
         <Collapsible
-          title={
-            noTunnels ? `Đang nghe trên máy chủ (${rest.length})` : `Chưa forward (${rest.length})`
-          }
+          title={noTunnels ? t.listening(rest.length) : t.notForwarded(rest.length)}
           defaultOpen
         >
           <Table
-            label="Cổng chưa forward"
+            label={t.notForwardedTable}
             // Every row: a scrolling table shows no sign that it hides some, so the count looks wrong.
             maxHeight="none"
             columns={[
-              { key: 'port', label: 'Cổng', width: 'xs' },
-              { key: 'owner', label: 'Tiến trình / container' }
+              { key: 'port', label: t.port, width: 'xs' },
+              { key: 'owner', label: t.owner }
             ]}
             rows={rest.map((row) => ({
               key: row.key,
               cells: {
                 port: row.remotePort,
-                owner: row.exposed ? `${owner(row)} (mở ra mạng)` : owner(row)
+                owner: row.exposed ? t.exposed(owner(t, row)) : owner(t, row)
               }
             }))}
           />
@@ -340,19 +343,20 @@ function containerTone(container: Container): Tone {
   return container.state === 'running' ? 'success' : 'neutral'
 }
 
-function containerBadge(container: Container): string {
-  if (container.state === 'restarting') return 'khởi động lại'
-  if (container.state === 'dead') return 'hỏng'
-  if (container.state === 'paused') return 'tạm dừng'
-  if (container.state !== 'running') return 'dừng'
-  if (container.health === 'unhealthy') return 'không khoẻ'
-  if (container.health === 'starting') return 'đang khởi động'
-  return container.health === 'healthy' ? 'khoẻ' : 'chạy'
+function containerBadge(container: Container): keyof Messages['badge'] {
+  if (container.state === 'restarting') return 'restarting'
+  if (container.state === 'dead') return 'dead'
+  if (container.state === 'paused') return 'paused'
+  if (container.state !== 'running') return 'stopped'
+  if (container.health === 'unhealthy') return 'unhealthy'
+  if (container.health === 'starting') return 'starting'
+  return container.health === 'healthy' ? 'healthy' : 'running'
 }
 
 const TONE_ORDER: Tone[] = ['danger', 'warning', 'success', 'neutral']
 
 function Docker({ server }: { server: ServerData }) {
+  const t = words()
   const { containers } = server
   const sorted = [...(containers ?? [])].sort(
     (a, b) =>
@@ -365,22 +369,22 @@ function Docker({ server }: { server: ServerData }) {
       <Row gap="xs">
         <Heading level={3}>Docker</Heading>
         {containers ? <Badge>{containers.length}</Badge> : null}
-        {bad > 0 ? <Badge tone="danger">{`${bad} có vấn đề`}</Badge> : null}
+        {bad > 0 ? <Badge tone="danger">{t.problemCount(bad)}</Badge> : null}
       </Row>
       {!containers && server.absent.includes('docker') ? (
         <Text size="xs" muted>
-          Máy chủ này không có lệnh docker.
+          {t.noDocker}
         </Text>
       ) : !containers ? (
         <Text size="xs" tone="warning">
-          Docker trên máy chủ không trả lời (chưa chạy hoặc không có quyền).
+          {t.dockerSilent}
         </Text>
       ) : sorted.length === 0 ? (
         <Text size="xs" muted>
-          Không có container nào.
+          {t.noContainers}
         </Text>
       ) : (
-        <List label="Container">
+        <List label={t.containers}>
           {sorted.map((container) => (
             <ListItem key={container.name}>
               <Stack gap="none">
@@ -388,12 +392,12 @@ function Docker({ server }: { server: ServerData }) {
                   <Text weight="medium" truncate>
                     {container.name}
                   </Text>
-                  <Badge tone={containerTone(container)}>{containerBadge(container)}</Badge>
+                  <Badge tone={containerTone(container)}>{t.badge[containerBadge(container)]}</Badge>
                 </Row>
                 <Text size="xs" muted>
                   {[
-                    dockerStatus(container.state, container.status),
-                    container.ports.length > 0 ? `cổng ${container.ports.join(', ')}` : null
+                    t.dockerStatus(container.state, container.status),
+                    container.ports.length > 0 ? t.containerPorts(container.ports.join(', ')) : null
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -413,6 +417,7 @@ function Processes(props: {
   list: Process[] | null
   value: (process: Process) => string
 }): OrcaNode {
+  const t = words()
   return (
     <Stack gap="sm">
       <Heading level={3}>{props.title}</Heading>
@@ -420,9 +425,9 @@ function Processes(props: {
         <Table
           label={props.title}
           columns={[
-            { key: 'name', label: 'Tên' },
+            { key: 'name', label: t.name },
             { key: 'value', label: props.measure, align: 'end', width: 'xs' },
-            { key: 'uptime', label: 'Chạy', align: 'end', width: 'xs' },
+            { key: 'uptime', label: t.running, align: 'end', width: 'xs' },
             { key: 'pid', label: 'PID', align: 'end', width: 'xs' }
           ]}
           rows={props.list.map((process) => ({
@@ -430,14 +435,14 @@ function Processes(props: {
             cells: {
               name: process.name,
               value: props.value(process),
-              uptime: duration(process.uptimeSec),
+              uptime: duration(t, process.uptimeSec),
               pid: String(process.pid)
             }
           }))}
         />
       ) : (
         <Text size="xs" tone="warning">
-          Không đọc được tiến trình.
+          {t.processesUnread}
         </Text>
       )}
     </Stack>
@@ -445,24 +450,25 @@ function Processes(props: {
 }
 
 function Notices({ snapshot }: { snapshot: Snapshot | null }): OrcaNode {
+  const t = words()
   const old = read(lastGood)
   return (
     <>
       {read(workerError) ? (
-        <Callout tone="danger" title="Không lấy được dữ liệu">
-          Plugin không trả lời. Bấm làm mới, hoặc xem log của plugin.
+        <Callout tone="danger" title={t.workerSilent}>
+          {t.workerSilentHelp}
         </Callout>
       ) : null}
       {snapshot?.failure ? (
-        <Callout tone="danger" title="Không đọc được máy chủ">
-          <Text size="xs">{FAILURE[snapshot.failure]}</Text>
+        <Callout tone="danger" title={t.unreadable}>
+          <Text size="xs">{t.failure[snapshot.failure]}</Text>
           {old ? (
-            <Text size="xs">{`Tài nguyên, Docker và tiến trình bên dưới là dữ liệu cũ lúc ${clock(old.at)}.`}</Text>
+            <Text size="xs">{t.oldData(clock(old.at))}</Text>
           ) : null}
         </Callout>
       ) : snapshot && snapshot.missing.length > 0 ? (
-        <Callout tone="warning" title="Thiếu một phần dữ liệu">
-          <Text size="xs">{`Không đọc được: ${snapshot.missing.map((name) => MISSING[name]).join(', ')}.`}</Text>
+        <Callout tone="warning" title={t.partial}>
+          <Text size="xs">{t.notRead(snapshot.missing.map((name) => t.missing[name]).join(', '))}</Text>
         </Callout>
       ) : null}
     </>
@@ -472,6 +478,7 @@ function Notices({ snapshot }: { snapshot: Snapshot | null }): OrcaNode {
 const OTHER = ' other' // Not a valid target, so it cannot be a server's.
 
 function Picker(): OrcaNode {
+  const t = words()
   const target = read(selected)
   const list = read(hosts)
   const entry = list.find((host) => target !== null && host.names.includes(target))
@@ -482,12 +489,12 @@ function Picker(): OrcaNode {
   if (target && !entry) options.push({ value: target, label: target })
   return (
     <Select
-      label="Máy chủ"
+      label={t.server}
       labelHidden
-      placeholder="Chọn máy chủ"
+      placeholder={t.chooseServer}
       value={entry?.target ?? target ?? ''}
       disabled={target === null}
-      options={[...options, { value: OTHER, label: 'Nhập máy khác…' }]}
+      options={[...options, { value: OTHER, label: t.enterOther }]}
       onChange={(value) => {
         if (value !== OTHER) return choose(value)
         set(typedInvalid, false)
@@ -497,28 +504,30 @@ function Picker(): OrcaNode {
   )
 }
 
-const EXAMPLE = `Host may-dev
+const EXAMPLE = `Host dev-server
   HostName 192.0.2.10
   User dev`
 
 /** How a server gets into the picker. */
 function Guide({ open }: { open: boolean }) {
+  const t = words()
   return (
-    <Collapsible title="Cách thêm máy chủ" defaultOpen={open}>
+    <Collapsible title={t.guide} defaultOpen={open}>
       <Stack gap="sm">
-        <Text size="xs">1. Thêm máy vào ~/.ssh/config trên máy này:</Text>
+        <Text size="xs">{t.guideConfig}</Text>
         <Code block>{EXAMPLE}</Code>
-        <Text size="xs">2. Nếu máy chủ còn hỏi mật khẩu, chép khoá SSH của bạn lên:</Text>
-        <Code block>ssh-copy-id may-dev</Code>
-        <Text size="xs">3. Thử trong terminal. Phải vào được mà không hỏi gì:</Text>
-        <Code block>ssh may-dev</Code>
-        <Text size="xs">4. Bấm nút làm mới ở trên rồi chọn máy trong danh sách.</Text>
+        <Text size="xs">{t.guideKey}</Text>
+        <Code block>ssh-copy-id dev-server</Code>
+        <Text size="xs">{t.guideTest}</Text>
+        <Code block>ssh dev-server</Code>
+        <Text size="xs">{t.guideChoose}</Text>
       </Stack>
     </Collapsible>
   )
 }
 
 function OtherServer({ text }: { text: string }) {
+  const t = words()
   const submit = (value: string) => {
     const target = value.trim()
     if (isValidTarget(target)) return choose(target)
@@ -526,11 +535,11 @@ function OtherServer({ text }: { text: string }) {
   }
   return (
     <Field
-      label="Máy khác"
-      {...(read(typedInvalid) && { error: 'Nhập user@host hoặc tên trong ~/.ssh/config.' })}
+      label={t.otherServer}
+      {...(read(typedInvalid) && { error: t.otherInvalid })}
     >
       <Input
-        label="Địa chỉ máy khác"
+        label={t.otherAddress}
         labelHidden
         placeholder="user@host"
         maxLength={255}
@@ -544,10 +553,10 @@ function OtherServer({ text }: { text: string }) {
       />
       <Row gap="xs">
         <Button size="xs" onPress={() => submit(read(typed) ?? '')}>
-          Xem
+          {t.view}
         </Button>
         <Button size="xs" variant="ghost" onPress={() => set(typed, null)}>
-          Huỷ
+          {t.cancel}
         </Button>
       </Row>
     </Field>
@@ -555,10 +564,12 @@ function OtherServer({ text }: { text: string }) {
 }
 
 export default function Panel() {
+  const t = words()
   const snapshot = read(latest)
   const loading = read(busy)
   const text = read(typed)
   const server = snapshot?.server ?? (snapshot ? (read(lastGood)?.server ?? null) : null)
+  if (read(language) === null) return <Skeleton lines={6} label="Server Monitor" />
   return (
     <Stack gap="md">
       <Stack gap="xs">
@@ -566,60 +577,58 @@ export default function Panel() {
           <Picker />
           <IconButton
             icon="refresh"
-            label={loading ? 'Đang làm mới' : 'Làm mới'}
+            label={loading ? t.refreshing : t.refresh}
             disabled={loading}
             onPress={reload}
           />
         </Row>
         <Text size="xs" muted>
           {snapshot
-            ? `${snapshot.failure ? 'Thử lúc' : 'Cập nhật lúc'} ${clock(snapshot.at)}`
+            ? (snapshot.failure ? t.triedAt : t.updatedAt)(clock(snapshot.at))
             : loading
-              ? 'Đang kết nối…'
+              ? t.connecting
               : ''}
         </Text>
         {read(saveError) ? (
           <Text size="xs" tone="warning">
-            Không lưu được lựa chọn; lần mở sau sẽ về máy cũ.
+            {t.saveFailed}
           </Text>
         ) : null}
         {text !== null ? <OtherServer text={text} /> : null}
         {text !== null ? <Guide open={false} /> : null}
       </Stack>
       <Notices snapshot={snapshot} />
-      {!snapshot && loading ? <Skeleton lines={6} label="Đang tải dữ liệu máy chủ" /> : null}
+      {!snapshot && loading ? <Skeleton lines={6} label={t.loading} /> : null}
       {read(selected) === '' ? (
         <>
           <EmptyState
-            title="Chưa chọn máy chủ"
-            description="Chọn một máy ở trên. Danh sách lấy từ ~/.ssh/config."
+            title={t.noServer}
+            description={t.noServerHelp}
           />
           {text === null ? <Guide open /> : null}
         </>
       ) : !snapshot && !loading && !read(workerError) ? (
-        <EmptyState title="Chưa có dữ liệu" description="Bấm làm mới để đọc máy chủ." />
+        <EmptyState title={t.noData} description={t.noDataHelp} />
       ) : null}
-      {server ? <KeyValue label="Tài nguyên" items={hostItems(server.host)} /> : null}
+      {server ? <KeyValue label={t.resources} items={hostItems(t, server.host)} /> : null}
       {snapshot && snapshot.failure !== 'invalid_target' ? <Ports snapshot={snapshot} /> : null}
       {server ? (
         <>
           <Docker server={server} />
           <Processes
-            title="CPU nhiều nhất"
+            title={t.topCpu}
             measure="CPU"
             list={server.topCpu}
-            value={(process) => cpu(process.cpu ?? 0)}
+            value={(process) => cpu(t, process.cpu ?? 0)}
           />
           <Text size="xs" muted>
-            {server.os === 'macos'
-              ? '100% là một nhân, trung bình gần đây do macOS tính.'
-              : '100% là một nhân, đo trong khoảng 1 giây.'}
+            {server.os === 'macos' ? t.cpuNoteMac : t.cpuNoteLinux}
           </Text>
           <Processes
-            title="RAM nhiều nhất"
+            title={t.topRam}
             measure="RAM"
             list={server.topMem}
-            value={(process) => bytes(process.rssBytes)}
+            value={(process) => bytes(t, process.rssBytes)}
           />
         </>
       ) : null}

@@ -1,75 +1,102 @@
+<div align="center">
+
+<img src="media/icon.png" alt="Server Monitor icon" width="104" height="104">
+
 # Server Monitor
 
-Panel ở thanh bên của Orca cho một máy chủ Linux hoặc macOS qua SSH: cổng nào đang forward về máy này, container Docker, tiến trình tốn CPU/RAM nhất và tài nguyên máy. Chỉ đọc: không cài, không ghi, không điều khiển Docker, tiến trình hay tunnel.
+**Your remote dev server in Orca's sidebar, over the SSH you already use.**
 
-- Chọn máy ở đầu panel. Danh sách lấy từ các `Host` cụ thể trong `~/.ssh/config` (kể cả `Include`) và máy mặc định (nếu có đặt trong Settings); các tên trỏ về cùng user, host, port được gộp lại, máy chỉ dùng cho Git bị bỏ qua. Có thể nhập `user@host` khác.
-- Chỉ kết nối tới máy đang chọn, bằng khoá, không hỏi mật khẩu. Lựa chọn được nhớ lại; đổi máy mặc định trong Settings → Plugins → Server Monitor sẽ thay lựa chọn đó.
-- Tự làm mới 10 giây sau lần trước, chỉ khi panel đang hiện. Mỗi lần dùng một kết nối SSH và không chạy chồng nhau.
+[Install](#install) · [What it shows](#what-it-shows) · [Add a server](#add-a-server) · [Access](#access-it-asks-for) · [Limits](#limits) · [Tiếng Việt](README.vi.md)
 
-Thanh trạng thái (bên trái) hiện tóm tắt máy đang chọn, ví dụ `dev-box · 11 port · RAM 54%`, kể cả khi panel đóng: cập nhật mỗi phút, thưa dần tới 8 phút khi không đọc được máy chủ. Rê chuột để xem giờ cập nhật và lỗi.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="media/screenshot-overview-light.png">
+  <img src="media/screenshot-overview-dark.png" width="830" alt="The Server Monitor panel for a sample server: host load and memory, forwarded ports, Docker containers and top processes.">
+</picture>
 
-## Cài đặt
+<sub>Drawn by Orca from the real panel. Every server, port and container in these pictures is made up.</sub>
+
+</div>
+
+You edit code here and run it on a remote machine. Server Monitor is a plugin for [Orca](https://github.com/stablyai/orca) that shows which of that server's ports reach this computer, and what is running there.
+
+## Install
+
+Needs Orca 1.4.300 or later.
 
 ```sh
 orca plugin install ntnhan0605/orca-server-monitor
 ```
 
-Cần Orca 1.4.300 trở lên. Plugin chạy code riêng trên máy của bạn với quyền của tài khoản đang dùng (để gọi `ssh`, `lsof` và `ps`), nên Orca sẽ hỏi duyệt trước khi bật.
+Orca shows the access the plugin asks for before it runs. Then open **Server Monitor** in the right sidebar and choose a server.
 
-## Thêm máy chủ
+## What it shows
 
-Plugin đọc danh sách máy từ `~/.ssh/config`, không cần khai báo ở đâu khác.
+- **Ports.** Every listening TCP port on the server with its process or container, matched with the SSH forwards on this computer: forwarded, not forwarded, or forwarded with nothing behind it. Forwarded web ports link to `http://localhost:<port>`.
+- **Docker containers.** Status, health and published ports. Unhealthy and restarting ones come first.
+- **Processes.** The six using the most CPU and the six using the most RAM.
+- **Host.** Load against the number of cores, RAM in use and available, swap, disks and uptime.
+- **Status bar.** A summary such as `dev-server · 4 ports · RAM 43%`, also with the panel closed. It turns red when the server is offline, a forward is dead or a container has a problem.
 
-1. Thêm máy vào `~/.ssh/config` trên máy đang chạy Orca:
+![Problems in the panel: a dead forward, a restarting container and an unhealthy one.](media/screenshot-trouble.png)
+
+The panel refreshes 10 seconds after the last read while you can see it. The status bar refreshes every minute and slows down to every 8 minutes while the server cannot be read. Both share one SSH connection at a time.
+
+The text is in English or Vietnamese. It follows Orca's language; **Settings → Plugins → Server Monitor → Language** fixes it to one of them.
+
+## Add a server
+
+The list comes from `~/.ssh/config`; there is nothing else to fill in.
+
+1. Add the server on the computer that runs Orca:
 
    ```
-   Host may-dev
+   Host dev-server
      HostName 192.0.2.10
      User dev
    ```
 
-   Thêm `Port 2222` nếu không dùng cổng 22, `IdentityFile ~/.ssh/ten_khoa` nếu dùng khoá riêng, hoặc `ProxyJump ten-may-trung-gian` nếu phải đi qua máy khác.
+   Add `Port 2222` for another port, `IdentityFile ~/.ssh/my_key` for a separate key, or `ProxyJump jump-host` to go through another machine.
 
-2. Plugin chỉ đăng nhập bằng khoá SSH, không hỏi mật khẩu. Nếu chưa có khoá, tạo bằng `ssh-keygen -t ed25519`, rồi chép lên máy chủ:
+2. The plugin logs in with your SSH key only. If the server still asks for a password, copy the key to it (`ssh-keygen -t ed25519` makes one if you have none):
 
    ```sh
-   ssh-copy-id may-dev
+   ssh-copy-id dev-server
    ```
 
-   Khoá có mật khẩu thì nạp trước bằng `ssh-add` (trên macOS: `ssh-add --apple-use-keychain ~/.ssh/ten_khoa`).
+   Load a key with a passphrase first: `ssh-add`, or `ssh-add --apple-use-keychain ~/.ssh/my_key` on macOS.
 
-3. Chạy `ssh may-dev` một lần trong terminal để xác nhận khoá của máy chủ. Lần sau phải vào được mà không hỏi gì.
+3. Run `ssh dev-server` once in a terminal to confirm the server's host key. After that it must log in without asking anything.
 
-4. Trong panel **Máy chủ**, bấm nút làm mới rồi chọn máy trong danh sách.
+4. Press refresh in the panel and choose the server.
 
-Không thấy máy trong danh sách? Các mẫu có `*`, `?` hoặc `!` và máy chỉ dùng cho Git (user `git`, GitHub, GitLab…) được bỏ qua; các tên trỏ về cùng một máy được gộp thành một dòng.
+Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, GitHub, GitLab and similar) are left out, and names for the same server are merged into one.
 
-| Panel báo | Cách xử lý |
+| The panel says | What to do |
 | --- | --- |
-| Không đăng nhập được bằng khoá SSH | Làm lại bước 2 |
-| Khoá của máy chủ chưa được tin cậy hoặc đã đổi | Chạy `ssh` trong terminal; nếu báo khoá đã đổi, hỏi người quản trị trước khi chấp nhận |
-| Hết thời gian chờ, không kết nối được | Kiểm tra mạng, VPN hoặc Tailscale |
-| Docker trên máy chủ không trả lời | Docker chưa chạy, hoặc tài khoản SSH chưa có quyền dùng Docker |
+| The SSH key was not accepted | Repeat step 2 |
+| The host key is not trusted yet or has changed | Run `ssh` in a terminal. If the key has changed, ask the server's administrator before accepting it |
+| Timed out, or no SSH connection | Check the network or your VPN |
+| Docker did not answer | Docker is not running, or your SSH user may not use it |
 
-## How it works
+## Access it asks for
 
-- `src/worker.ts` answers `monitor.refresh`; overlapping calls share one run.
-- `src/collect.ts` runs `ssh` once with the fixed script in `src/probe.ts` on stdin, plus `lsof`, `ps` and `ssh -G` on this Mac (`ssh -G` resolves aliases and does not connect).
-- `src/hosts.ts` reads host names from the SSH config and merges them with `ssh -G`.
-- `src/parse-server.ts`, `src/parse-macos.ts` and `src/parse-local.ts` parse the output, `src/join.ts` matches tunnels to listeners.
-- `src/monitor.ts` schedules the background refresh and `src/summary.ts` words the status bar item. The panel and the status bar share one collector, so their runs never overlap.
-- `src/panel.tsx` draws the snapshot; its text helpers are in `src/format.ts`.
+| Access | Why |
+| --- | --- |
+| Runs its own code with your user account | To run `ssh` to the server you chose, and `lsof`, `ps` and `ssh -G` on this computer to find your forwards |
+| Read and change the plugin's own settings | To remember the chosen server and the language |
 
-The probe sends back short process names, never command lines or environments. A tunnel counts when its destination resolves to the same host and port as the target, or when its connection goes to that address.
+**Read-only.** On the server it runs one fixed script, [`src/probe.ts`](src/probe.ts), that only reads: nothing is installed or written, and no container, process or tunnel is started, stopped or changed. It sends back short process names, never command lines or environment variables, which can hold secrets.
 
-Limits:
+**Only the chosen server.** The other hosts in the list are never contacted. The plugin sends nothing anywhere else and has no analytics.
 
-- A host without `docker` or `ss` shows its other sections and says what is missing. On macOS the CPU share is the system's own recent average, not a 1 s sample.
-- A server typed by hand stays in the list only while it is selected; add it to `~/.ssh/config` to keep it.
-- Without root the server hides the process of other users' ports. Those show the publishing container, else "không rõ".
-- SOCKS (`-D`), remote (`-R`) and Unix-socket forwards are not listed.
-- A forward added later through a control socket (`ssh -O forward`) shows "không rõ cổng đích".
-- Only forwards held by `ssh` processes are found, not ones made by other apps.
+## Limits
+
+- Built and tested on macOS, with Linux servers. The macOS server support has been tried only on a local Mac, not over SSH.
+- Without root, a Linux server hides the process behind other users' ports. Those show the container that publishes them, else "unknown".
+- A server without `docker` or `ss` shows its other sections and says what is missing.
+- SOCKS (`-D`), remote (`-R`) and Unix-socket forwards are not listed. Only forwards held by `ssh` processes are found, not ones made by other apps.
+- A forward added later through a control socket (`ssh -O forward`) shows "remote port unknown".
+- Clicking the status bar item does nothing yet.
 
 ## Develop
 
@@ -79,8 +106,8 @@ orca plugin test .
 orca plugin check .
 ```
 
-Tests and check scenarios use `src/fixtures.ts` and never connect to a server.
+`src/collect.ts` runs the commands, `src/parse-*.ts` read their output, `src/join.ts` matches forwards to ports, `src/monitor.ts` drives the status bar and `src/panel.tsx` draws the panel. Text lives in `src/en.ts` and `src/vi.ts`; a test keeps their keys the same. Tests use made-up output and never connect to a server.
 
-## Giấy phép
+## Licence
 
-[MIT](LICENSE): được tự do dùng, sửa và chia sẻ, miễn là giữ lại ghi chú bản quyền.
+[MIT](LICENSE)

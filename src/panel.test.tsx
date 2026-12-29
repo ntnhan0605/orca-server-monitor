@@ -1,7 +1,6 @@
 import { afterEach, assert, hostError, mockHost, mount, test, type TestPanel } from 'orca/testing'
 import { collect } from './collect.ts'
 import * as fx from './fixtures.ts'
-import { bytes, dockerStatus, duration, longDuration } from './format.ts'
 import { listHosts } from './hosts.ts'
 import * as panelModule from './panel'
 import type { Snapshot } from './protocol.ts'
@@ -15,8 +14,14 @@ const take = (overrides?: Parameters<typeof fx.fakeRun>[0]) =>
 
 type Refresh = (input: { target?: string }) => Promise<Snapshot>
 
-async function open(refresh: Refresh, visible = true, selected = fx.TARGET): Promise<TestPanel> {
+async function open(
+  refresh: Refresh,
+  visible = true,
+  selected = fx.TARGET,
+  language = 'vi'
+): Promise<TestPanel> {
   const host = mockHost({
+    settings: { language },
     requests: {
       'monitor.refresh': refresh,
       'monitor.hosts': async () => ({
@@ -93,17 +98,6 @@ test('says so when the worker does not answer', async () => {
     throw hostError('unavailable')
   })
   assert.ok(view.find({ text: /Plugin không trả lời/ }))
-})
-
-test('Vietnamese text for sizes, ages and docker states', () => {
-  assert.equal(longDuration(1115602), '12 ngày 21 giờ')
-  assert.equal(longDuration(3605), '1 giờ')
-  assert.equal(duration(59.9), '59 giây')
-  assert.equal(bytes(16090189824), '15,0 GB')
-  assert.equal(dockerStatus('running', 'Up 26 minutes (unhealthy)'), 'Chạy 26 phút')
-  assert.equal(dockerStatus('running', 'Up About an hour'), 'Chạy khoảng 1 giờ')
-  assert.equal(dockerStatus('exited', 'Exited (137) 3 hours ago'), 'Đã dừng (mã 137), 3 giờ trước')
-  assert.equal(dockerStatus('created', 'Created'), 'Chưa chạy')
 })
 
 /** Every node of the drawn tree, whatever its shape. */
@@ -219,10 +213,34 @@ test('explains how to add a server when none is chosen and beside the typing fie
   const view = await open(() => take(), true, '')
   const guide = () => JSON.stringify(view.tree()).includes('Cách thêm máy chủ')
   assert.ok(guide())
-  assert.ok(view.find({ text: 'ssh-copy-id may-dev' }))
+  assert.ok(view.find({ text: 'ssh-copy-id dev-server' }))
   await view.select(picker, 'mac')
   assert.equal(guide(), false)
   await view.select(picker, ' other')
   assert.ok(guide())
   clean(view)
+})
+
+test('follows Orca\'s language, and the setting when it changes', async () => {
+  const seen: (string | undefined)[] = []
+  const host = mockHost({
+    settings: { language: 'auto' },
+    requests: {
+      'monitor.refresh': ({ locale }) => {
+        seen.push(locale)
+        return take()
+      },
+      'monitor.hosts': () => ({ base: fx.TARGET, selected: fx.TARGET, hosts: [] })
+    }
+  })
+  panel = await mount(panelModule, { host, locale: 'en-US' })
+  assert.ok(panel.find({ text: 'Forwarded ports' }))
+  assert.ok(panel.find({ text: 'nothing listening on the server' }))
+  // The worker is not told Orca's language, so the panel passes it on for the status bar.
+  assert.deepEqual(seen, ['en-US'])
+  assert.equal(/[à-ỹđ]/i.test(JSON.stringify(panel.tree())), false)
+  clean(panel)
+  await panel.unmount()
+  panel = await mount(panelModule, { host, locale: 'vi' })
+  assert.ok(panel.find({ text: 'Cổng đang forward' }))
 })

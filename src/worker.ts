@@ -6,6 +6,7 @@ import { listHosts } from './hosts.ts'
 import { createMonitor } from './monitor.ts'
 import type { Snapshot } from './protocol.ts'
 import { isValidTarget } from './target.ts'
+import { MESSAGES, pickLanguage } from './text.ts'
 
 type Read = (target: string, signal: AbortSignal) => Promise<Snapshot>
 type Current = {
@@ -80,6 +81,16 @@ export default function activate(orca: OrcaWorkerApi): void {
   const runHere: typeof run = (file, args, options) =>
     run(file, args, { ...options, signal: stopped })
 
+  let language = pickLanguage(undefined, undefined)
+  const readLanguage = async () => {
+    const [setting, locale] = await Promise.all([
+      orca.settings.get('language'),
+      orca.settings.get('locale')
+    ])
+    language = pickLanguage(setting, locale)
+    monitor.redraw()
+  }
+
   // Orca keeps this worker running for the status bar item, so it works with the panel closed.
   const monitor = createMonitor({
     refresh: (target, takeOver) => refresh(target, undefined, takeOver),
@@ -90,9 +101,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     },
     update: (item) =>
       void orca.host.call('statusBar.update', { id: STATUS_ITEM, ...item }).catch(() => {}),
-    log: (message) => orca.log(message)
+    log: (message) => orca.log(message),
+    text: () => MESSAGES[language]
   })
   const followChoice = async (first: boolean) => {
+    if (first) await readLanguage().catch(() => {})
     const { selected } = await readChoice(orca)
     // A switch in the panel while the settings were read is newer.
     if (!first || monitor.target() === null) monitor.follow(selected)
@@ -101,6 +114,7 @@ export default function activate(orca: OrcaWorkerApi): void {
   // The panel says which server it switched to; this is the default changing in Settings.
   const listening = orca.settings.onDidChange(({ key }) => {
     if (key === 'target') void followChoice(false).catch(() => {})
+    if (key === 'language') void readLanguage().catch(() => {})
   })
   const timer = setInterval(() => monitor.check(), CHECK_MS)
   // Only this timer must not keep a test or check process alive.
@@ -111,7 +125,15 @@ export default function activate(orca: OrcaWorkerApi): void {
     monitor.stop()
   })
 
+  let known: string | null = null
+  const keepLocale = async (locale: string) => {
+    if (locale === known) return
+    known = locale
+    if ((await orca.settings.get('locale')) !== locale) await orca.settings.set('locale', locale)
+    await readLanguage()
+  }
   orca.panels.handle('monitor.refresh', async (input, { signal }) => {
+    if (input?.locale) await keepLocale(input.locale).catch(() => {})
     const target = input?.target ?? (await readChoice(orca)).selected
     if (input?.switched) monitor.follow(target)
     const snapshot = await refresh(target, signal, input?.switched === true)

@@ -120,9 +120,13 @@ declare module 'orca' {
   interface PluginRequests {
     /**
      * Reads one server once: `target`, or the selected one. Overlapping calls share a run.
-     * `switched` stops a run for another server first.
+     * `switched` stops a run for another server first. `locale` is Orca's language, which only a
+     * panel is told; the worker keeps it for the status bar.
      */
-    'monitor.refresh': { input: { target?: string; switched?: boolean }; output: Snapshot }
+    'monitor.refresh': {
+      input: { target?: string; switched?: boolean; locale?: string }
+      output: Snapshot
+    }
     /** The servers to pick from and the selected one. Contacts none of them. */
     'monitor.hosts': { output: { hosts: HostEntry[]; selected: string; base: string } }
   }
