@@ -214,3 +214,15 @@ test('with no server chosen it contacts none and asks for one', async () => {
   assert.equal(view.find({ type: 'EmptyState' }), null)
   clean(view)
 })
+
+test('explains how to add a server when none is chosen and beside the typing field', async () => {
+  const view = await open(() => take(), true, '')
+  const guide = () => JSON.stringify(view.tree()).includes('Cách thêm máy chủ')
+  assert.ok(guide())
+  assert.ok(view.find({ text: 'ssh-copy-id may-dev' }))
+  await view.select(picker, 'mac')
+  assert.equal(guide(), false)
+  await view.select(picker, ' other')
+  assert.ok(guide())
+  clean(view)
+})

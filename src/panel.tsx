@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Callout,
+  Code,
   Collapsible,
   EmptyState,
   Field,
@@ -496,6 +497,27 @@ function Picker(): OrcaNode {
   )
 }
 
+const EXAMPLE = `Host may-dev
+  HostName 192.0.2.10
+  User dev`
+
+/** How a server gets into the picker. */
+function Guide({ open }: { open: boolean }) {
+  return (
+    <Collapsible title="Cách thêm máy chủ" defaultOpen={open}>
+      <Stack gap="sm">
+        <Text size="xs">1. Thêm máy vào ~/.ssh/config trên máy này:</Text>
+        <Code block>{EXAMPLE}</Code>
+        <Text size="xs">2. Nếu máy chủ còn hỏi mật khẩu, chép khoá SSH của bạn lên:</Text>
+        <Code block>ssh-copy-id may-dev</Code>
+        <Text size="xs">3. Thử trong terminal. Phải vào được mà không hỏi gì:</Text>
+        <Code block>ssh may-dev</Code>
+        <Text size="xs">4. Bấm nút làm mới ở trên rồi chọn máy trong danh sách.</Text>
+      </Stack>
+    </Collapsible>
+  )
+}
+
 function OtherServer({ text }: { text: string }) {
   const submit = (value: string) => {
     const target = value.trim()
@@ -562,14 +584,18 @@ export default function Panel() {
           </Text>
         ) : null}
         {text !== null ? <OtherServer text={text} /> : null}
+        {text !== null ? <Guide open={false} /> : null}
       </Stack>
       <Notices snapshot={snapshot} />
       {!snapshot && loading ? <Skeleton lines={6} label="Đang tải dữ liệu máy chủ" /> : null}
       {read(selected) === '' ? (
-        <EmptyState
-          title="Chưa chọn máy chủ"
-          description="Chọn một máy ở trên. Danh sách lấy từ ~/.ssh/config."
-        />
+        <>
+          <EmptyState
+            title="Chưa chọn máy chủ"
+            description="Chọn một máy ở trên. Danh sách lấy từ ~/.ssh/config."
+          />
+          {text === null ? <Guide open /> : null}
+        </>
       ) : !snapshot && !loading && !read(workerError) ? (
         <EmptyState title="Chưa có dữ liệu" description="Bấm làm mới để đọc máy chủ." />
       ) : null}

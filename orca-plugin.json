@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "server-monitor",
   "name": "Server Monitor",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Xem cổng đang forward, container, tiến trình và tài nguyên của một máy chủ Linux hoặc macOS qua SSH (chỉ đọc).",
   "license": "MIT",
   "repository": "https://github.com/ntnhan0605/orca-server-monitor",
