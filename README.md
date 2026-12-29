@@ -35,7 +35,7 @@ Orca shows the access the plugin asks for before it runs. Then open **Server Mon
 - **Docker containers.** Status, health and published ports. Unhealthy and restarting ones come first.
 - **Processes.** The six using the most CPU and the six using the most RAM.
 - **Host.** Load against the number of cores, RAM in use and available, swap, disks and uptime.
-- **Status bar.** A summary such as `dev-server · 4 ports · RAM 43%`, also with the panel closed. It turns red when the server is offline, a forward is dead or a container has a problem.
+- **Status bar.** Click it to open the panel. It shows a summary such as `dev-server · 4 ports · RAM 43%`, also with the panel closed. It turns red when the server is offline, a forward is dead or a container has a problem.
 
 ![Problems in the panel: a dead forward, a restarting container and an unhealthy one.](media/screenshot-trouble.png)
 
@@ -82,7 +82,7 @@ Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, G
 
 | Access | Why |
 | --- | --- |
-| Runs its own code with your user account | To run `ssh` to the server you chose, and `lsof`, `ps` and `ssh -G` on this computer to find your forwards |
+| Runs its own code with your user account | To run `ssh` to the server you chose, and `lsof`, `ps` and `ssh -G` on this computer to find your forwards. A click on the status bar item runs Orca's own command line, `orca plugin open` (and `orca plugin list` for a development copy), to show the panel |
 | Read and change the plugin's own settings | To remember the chosen server and the language |
 
 **Read-only.** On the server it runs one fixed script, [`src/probe.ts`](src/probe.ts), that only reads: nothing is installed or written, and no container, process or tunnel is started, stopped or changed. It sends back short process names, never command lines or environment variables, which can hold secrets.
@@ -96,7 +96,6 @@ Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, G
 - A server without `docker` or `ss` shows its other sections and says what is missing.
 - SOCKS (`-D`), remote (`-R`) and Unix-socket forwards are not listed. Only forwards held by `ssh` processes are found, not ones made by other apps.
 - A forward added later through a control socket (`ssh -O forward`) shows "remote port unknown".
-- Clicking the status bar item does nothing yet.
 
 ## Develop
 

@@ -19,6 +19,8 @@ export type Messages = {
   >
   /** Docker's own status line without its health, which has a badge. */
   dockerStatus: (state: string, status: string) => string
+  /** Why a click on the status bar item could not open the panel. */
+  open: Record<'no_cli' | 'timeout' | 'failed', string>
   units: Record<'day' | 'hour' | 'minute' | 'second', string>
   decimalPoint: string
   updatedAt: Fill

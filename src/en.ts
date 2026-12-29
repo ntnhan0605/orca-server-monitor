@@ -52,6 +52,11 @@ export const en: Messages = {
   },
   dockerStatus: (state, status) =>
     status.replace(/ \((?:healthy|unhealthy|health: starting|Paused)\)$/, '') || state,
+  open: {
+    no_cli: 'The Orca command was not found. Open Server Monitor from the right sidebar.',
+    timeout: 'Orca took too long to answer. Open Server Monitor from the right sidebar.',
+    failed: 'The panel could not be opened. Open Server Monitor from the right sidebar.'
+  },
   units: { day: 'd', hour: 'h', minute: 'm', second: 's' },
   decimalPoint: '.',
 

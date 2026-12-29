@@ -91,6 +91,11 @@ export const vi: Messages = {
     running: 'chạy'
   },
   dockerStatus,
+  open: {
+    no_cli: 'Không tìm thấy lệnh orca. Hãy mở Server Monitor ở thanh bên phải.',
+    timeout: 'Orca trả lời quá lâu. Hãy mở Server Monitor ở thanh bên phải.',
+    failed: 'Không mở được panel. Hãy mở Server Monitor ở thanh bên phải.'
+  },
   units: { day: ' ngày', hour: ' giờ', minute: ' phút', second: ' giây' },
   decimalPoint: ',',
 

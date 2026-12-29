@@ -1,9 +1,13 @@
 // The plugin's worker: runs one refresh at a time and answers the panel. It keeps nothing on disk;
 // the panel saves the chosen server in the plugin's settings.
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { collect, run } from './collect.ts'
 import { listHosts } from './hosts.ts'
 import { createMonitor } from './monitor.ts'
+import { once, openPanel, SHOW_COMMAND, type OpenResult } from './open-panel.ts'
 import type { Snapshot } from './protocol.ts'
 import { isValidTarget } from './target.ts'
 import { MESSAGES, pickLanguage } from './text.ts'
@@ -70,6 +74,9 @@ export async function readChoice(
 const STATUS_ITEM = 'summary'
 const CHECK_MS = 5000
 
+/** Lets a test stand in for the Orca CLI. */
+export const testing: { openPanel: (() => Promise<OpenResult>) | null } = { openPanel: null }
+
 let stopping = new AbortController()
 
 export default function activate(orca: OrcaWorkerApi): void {
@@ -123,6 +130,22 @@ export default function activate(orca: OrcaWorkerApi): void {
     clearInterval(timer)
     listening.dispose()
     monitor.stop()
+  })
+
+  const show = once(async () => {
+    if (testing.openPanel) return testing.openPanel()
+    const root = fileURLToPath(new URL('..', import.meta.url))
+    const manifest = JSON.parse(await readFile(join(root, 'orca-plugin.json'), 'utf8')) as {
+      id: string
+    }
+    return openPanel({ run: runHere, root, id: manifest.id })
+  })
+  orca.commands.register(SHOW_COMMAND, async () => {
+    const result = await show().catch((): OpenResult => 'failed')
+    if (result === 'opened') return undefined
+    orca.log(`panel not opened: ${result}`)
+    // Orca shows a text result to the person as it is.
+    return MESSAGES[language].open[result]
   })
 
   let known: string | null = null

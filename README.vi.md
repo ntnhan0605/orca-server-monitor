@@ -5,7 +5,7 @@
 Theo dõi máy chủ dev từ xa ngay trong thanh bên của Orca, qua chính SSH bạn đang dùng: cổng nào đang forward, container Docker, tiến trình tốn CPU/RAM nhất và tài nguyên máy. Chỉ đọc: không cài, không ghi, không điều khiển Docker, tiến trình hay tunnel.
 
 - **Panel:** chọn máy ở đầu panel. Tự làm mới 10 giây sau lần trước, chỉ khi panel đang hiện.
-- **Thanh trạng thái (bên trái):** ví dụ `dev-server · 4 port · RAM 43%`, kể cả khi panel đóng. Cập nhật mỗi phút, thưa dần tới 8 phút khi không đọc được máy chủ.
+- **Thanh trạng thái (bên trái):** ví dụ `dev-server · 4 port · RAM 43%`, kể cả khi panel đóng. Bấm vào để mở panel. Cập nhật mỗi phút, thưa dần tới 8 phút khi không đọc được máy chủ.
 - **Ngôn ngữ:** theo ngôn ngữ của Orca. Muốn cố định thì chọn Tiếng Việt ở Settings → Plugins → Server Monitor → Language.
 - **Kết nối:** chỉ tới máy đang chọn, bằng khoá SSH, không hỏi mật khẩu.
 
@@ -17,7 +17,7 @@ Cần Orca 1.4.300 trở lên.
 orca plugin install ntnhan0605/orca-server-monitor
 ```
 
-Plugin chạy code riêng trên máy của bạn với quyền của tài khoản đang dùng (để gọi `ssh`, `lsof` và `ps`), nên Orca sẽ hỏi duyệt trước khi bật.
+Plugin chạy code riêng trên máy của bạn với quyền của tài khoản đang dùng (để gọi `ssh`, `lsof`, `ps`, và lệnh `orca plugin open` khi bạn bấm vào thanh trạng thái), nên Orca sẽ hỏi duyệt trước khi bật.
 
 ## Thêm máy chủ
 
