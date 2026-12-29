@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 2,
+  "id": "server-monitor",
+  "name": "Server Monitor",
+  "version": "0.1.0",
+  "description": "Xem cổng đang forward, container, tiến trình và tài nguyên của một máy chủ Linux hoặc macOS qua SSH (chỉ đọc).",
+  "repository": "https://github.com/ntnhan0605/orca-server-monitor",
+  "engines": {
+    "orca": ">=1.4.248"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "server-monitor",
+        "title": "Máy chủ",
+        "icon": "activity",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ],
+    "settings": [
+      {
+        "key": "target",
+        "title": "Máy chủ SSH mặc định",
+        "description": "user@host hoặc tên trong ~/.ssh/config. Cần đăng nhập được bằng khoá, không hỏi mật khẩu. Để trống để chọn trong panel.",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    }
+  ]
+}
