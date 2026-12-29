@@ -45,3 +45,7 @@ orca plugin check .
 ```
 
 Tests and check scenarios use `src/fixtures.ts` and never connect to a server.
+
+## Giấy phép
+
+[MIT](LICENSE): được tự do dùng, sửa và chia sẻ, miễn là giữ lại ghi chú bản quyền.
