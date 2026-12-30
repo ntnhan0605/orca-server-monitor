@@ -4,6 +4,7 @@ import {
   Badge,
   Button,
   Callout,
+  Card,
   Code,
   Collapsible,
   EmptyState,
@@ -23,6 +24,7 @@ import {
   set,
   settings,
   Skeleton,
+  Spinner,
   Stack,
   Table,
   Text,
@@ -35,6 +37,7 @@ import { bytes, clock, cpu, decimal, duration, longDuration } from './format.ts'
 import type {
   Container,
   HostEntry,
+  HostList,
   HostStats,
   PortRow,
   Process,
@@ -42,7 +45,7 @@ import type {
   Snapshot
 } from './protocol.ts'
 import { isBroken, isUnwell } from './summary.ts'
-import { isValidTarget } from './target.ts'
+import { isPlainTarget, type VmField, type VmInput } from './target.ts'
 import { MESSAGES, pickLanguage, type Messages } from './text.ts'
 
 const REFRESH_MS = 10_000
@@ -59,6 +62,17 @@ const saveError = atom(false)
 /** The text of the "other server" field; null while it is closed. */
 const typed = atom<string | null>(null)
 const typedInvalid = atom(false)
+
+type VmForm = VmInput & { typing: boolean }
+/** The "VM through a jump host" form; null while it is closed. */
+const form = atom<VmForm | null>(null)
+const formError = atom<{ field: VmField } | { exists: string } | null>(null)
+/** The result of testing what the form holds now, when it did not connect. */
+const tested = atom<Snapshot | null>(null)
+const testing = atom(false)
+/** The saved VM whose removal is being confirmed. */
+const removing = atom<string | null>(null)
+let test: AbortController | null = null
 
 /** The Language setting; null until it is read, so no text flashes in the wrong language. */
 const language = atom<string | null>(null)
@@ -91,6 +105,7 @@ function show(target: string): void {
   set(latest, null)
   set(lastGood, null)
   set(workerError, false)
+  set(removing, null)
 }
 
 async function loadHosts(): Promise<void> {
@@ -120,12 +135,12 @@ async function start(): Promise<void> {
 
 async function refresh(): Promise<void> {
   const target = read(selected)
-  if (running || !target) return
+  if (running || test || !target) return
   const mine = new AbortController()
   running = mine
   set(busy, true)
   try {
-    const options = { signal: mine.signal, timeoutMs: 60_000 }
+    const options = { signal: mine.signal, timeoutMs: 90_000 }
     const input = { target, switched, locale: env.locale }
     switched = false
     const snapshot = await plugin.request('monitor.refresh', input, options)
@@ -152,6 +167,7 @@ async function reload(): Promise<void> {
 
 async function choose(target: string): Promise<void> {
   set(typed, null)
+  closeForm()
   if (target === read(selected)) return
   show(target)
   // One after another, so the last choice is the one that stays.
@@ -165,10 +181,98 @@ async function choose(target: string): Promise<void> {
   await Promise.all([refresh(), saving.then(() => (listed ? undefined : loadHosts().catch(() => {})))])
 }
 
+function closeForm(): void {
+  set(form, null)
+  editForm({})
+}
+
+/** A changed form has not been tested. */
+function editForm(change: Partial<VmForm>): void {
+  test?.abort()
+  test = null
+  set(testing, false)
+  set(tested, null)
+  set(formError, null)
+  const current = read(form)
+  if (current) set(form, { ...current, ...change })
+}
+
+const vmInput = ({ jump, address, port, name }: VmForm): VmInput => ({ jump, address, port, name })
+
+function refused(answer: object): boolean {
+  if ('error' in answer) set(formError, { field: answer.error as VmField })
+  else if ('exists' in answer) set(formError, { exists: String(answer.exists) })
+  else return false
+  return true
+}
+
+async function testVm(): Promise<void> {
+  const values = read(form)
+  if (!values || test) return
+  editForm({})
+  const mine = new AbortController()
+  test = mine
+  // One connection at a time: the shown server's refresh gives way to the test.
+  running?.abort()
+  running = null
+  switched = true
+  set(busy, false)
+  set(testing, true)
+  let result: Snapshot | null = null
+  try {
+    const options = { signal: mine.signal, timeoutMs: 90_000 }
+    const answer = await plugin.request('monitor.testVm', vmInput(values), options)
+    if (test !== mine) return
+    if (refused(answer) || !('snapshot' in answer)) return
+    result = answer.snapshot
+    if (result.failure) set(tested, result)
+  } catch {
+    if (test === mine) set(workerError, true)
+  } finally {
+    if (test === mine) {
+      test = null
+      finishedAt = 0
+      set(testing, false)
+    }
+  }
+  if (result && !result.failure) await saveVm(result)
+}
+
+/** Saves and shows the VM, with the test's result as its first data. */
+async function saveVm(result: Snapshot): Promise<void> {
+  const values = read(form)
+  if (!values) return
+  const answer = await plugin.request('monitor.saveVm', vmInput(values)).catch(() => null)
+  if (!answer) return set(saveError, true)
+  if (refused(answer) || !('hosts' in answer)) return
+  adopt(answer)
+  closeForm()
+  if (result.target !== answer.selected) return refresh()
+  set(latest, result)
+  if (result.server) set(lastGood, { at: result.at, server: result.server })
+  finishedAt = Date.now()
+}
+
+/** The worker has saved a new choice. */
+function adopt(answer: HostList): void {
+  set(saveError, false)
+  set(hosts, answer.hosts)
+  base = answer.base
+  if (answer.selected !== read(selected)) show(answer.selected)
+}
+
+async function removeVm(target: string): Promise<void> {
+  set(removing, null)
+  const answer = await plugin.request('monitor.removeVm', { target }).catch(() => null)
+  if (!answer) return set(saveError, true)
+  adopt(answer)
+  await refresh()
+}
+
 export function setup(ctx: PanelContext): () => void {
   // The next run starts 10 s after the last one ended, and only while the panel is visible.
   const tick = () => {
-    if (!read(ctx.visible) || running || starting || Date.now() - finishedAt < REFRESH_MS) return
+    if (!read(ctx.visible) || running || starting || test || Date.now() - finishedAt < REFRESH_MS) return
     void (read(selected) === null ? start() : refresh())
   }
   const timer = setInterval(tick, 1000)
@@ -184,6 +288,8 @@ export function setup(ctx: PanelContext): () => void {
     clearInterval(timer)
     running?.abort()
     running = null
+    test?.abort()
+    test = null
     starting = false
     finishedAt = 0
   }
@@ -449,6 +555,19 @@ function Processes(props: {
   )
 }
 
+/** Why a server could not be read and, for a host key, the command that shows it. */
+function Failure({ snapshot }: { snapshot: Snapshot }) {
+  const t = words()
+  if (!snapshot.failure) return null
+  return (
+    <Stack gap="xs">
+      <Text size="xs">{t.failure[snapshot.failure]}</Text>
+      {snapshot.command ? <Text size="xs">{t.hostKeyHelp}</Text> : null}
+      {snapshot.command ? <Code block>{snapshot.command}</Code> : null}
+    </Stack>
+  )
+}
+
 function Notices({ snapshot }: { snapshot: Snapshot | null }): OrcaNode {
   const t = words()
   const old = read(lastGood)
@@ -461,7 +580,7 @@ function Notices({ snapshot }: { snapshot: Snapshot | null }): OrcaNode {
       ) : null}
       {snapshot?.failure ? (
         <Callout tone="danger" title={t.unreadable}>
-          <Text size="xs">{t.failure[snapshot.failure]}</Text>
+          <Failure snapshot={snapshot} />
           {old ? (
             <Text size="xs">{t.oldData(clock(old.at))}</Text>
           ) : null}
@@ -477,15 +596,26 @@ function Notices({ snapshot }: { snapshot: Snapshot | null }): OrcaNode {
 
 const OTHER = ' other' // Not a valid target, so it cannot be a server's.
 
+const ADD_VM = ' add-vm'
+
+/** "↳" marks a server behind the jump host above it, or behind the one named. */
+function optionLabel(t: Messages, host: HostEntry): string {
+  const parts = host.label === host.address ? [host.address] : [host.label, host.address]
+  if (host.via === null) return parts.join(' · ')
+  const [name, ...rest] = parts
+  return `↳ ${[name, t.via(host.via), ...rest].join(' · ')}`
+}
+
+const currentHost = (): HostEntry | undefined => {
+  const target = read(selected)
+  return read(hosts).find((host) => target !== null && host.names.includes(target))
+}
+
 function Picker(): OrcaNode {
   const t = words()
   const target = read(selected)
-  const list = read(hosts)
-  const entry = list.find((host) => target !== null && host.names.includes(target))
-  const options = list.map((host) => ({
-    value: host.target,
-    label: host.label === host.address ? host.address : `${host.label} · ${host.address}`
-  }))
+  const entry = currentHost()
+  const options = read(hosts).map((host) => ({ value: host.target, label: optionLabel(t, host) }))
   if (target && !entry) options.push({ value: target, label: target })
   return (
     <Select
@@ -494,9 +624,19 @@ function Picker(): OrcaNode {
       placeholder={t.chooseServer}
       value={entry?.target ?? target ?? ''}
       disabled={target === null}
-      options={[...options, { value: OTHER, label: t.enterOther }]}
+      options={[
+        ...options,
+        { value: OTHER, label: t.enterOther },
+        { value: ADD_VM, label: t.addVm }
+      ]}
       onChange={(value) => {
+        if (value === ADD_VM) {
+          set(typed, null)
+          set(form, { jump: '', address: '', port: '', name: '', typing: false })
+          return editForm({})
+        }
         if (value !== OTHER) return choose(value)
+        closeForm()
         set(typedInvalid, false)
         set(typed, '')
       }}
@@ -530,7 +670,7 @@ function OtherServer({ text }: { text: string }) {
   const t = words()
   const submit = (value: string) => {
     const target = value.trim()
-    if (isValidTarget(target)) return choose(target)
+    if (isPlainTarget(target)) return choose(target)
     set(typedInvalid, true)
   }
   return (
@@ -563,11 +703,108 @@ function OtherServer({ text }: { text: string }) {
   )
 }
 
+const TYPE_JUMP = ' type'
+
+function VmFields({ values }: { values: VmForm }) {
+  const t = words()
+  const problem = read(formError)
+  const failed = read(tested)
+  const wrong = problem && 'field' in problem ? problem.field : null
+  const error = (field: VmField) => (wrong === field ? { error: t.vmError[field] } : {})
+  const jumps = read(hosts).filter((host) => host.saved === null)
+  const text = (field: VmField, label: string, placeholder: string) => (
+    <Field label={label} {...error(field)}>
+      <Input
+        label={label}
+        labelHidden
+        placeholder={placeholder}
+        maxLength={255}
+        value={values[field]}
+        invalid={wrong === field}
+        onChange={(value) => editForm({ [field]: value })}
+        onSubmit={testVm}
+      />
+    </Field>
+  )
+  return (
+    <Card title={t.vmTitle} description={t.vmHelp}>
+      <Stack gap="sm">
+        <Field label={t.jumpHost} {...(values.typing ? {} : error('jump'))}>
+          <Select
+            label={t.jumpHost}
+            labelHidden
+            placeholder={t.chooseJump}
+            value={values.typing ? TYPE_JUMP : values.jump}
+            options={[
+              ...jumps.map((host) => ({ value: host.target, label: optionLabel(t, host) })),
+              { value: TYPE_JUMP, label: t.typeJump }
+            ]}
+            onChange={(value) =>
+              value === TYPE_JUMP
+                ? editForm({ typing: true, jump: '' })
+                : editForm({ typing: false, jump: value })
+            }
+          />
+        </Field>
+        {values.typing ? text('jump', t.jumpAddress, 'user@jump-host') : null}
+        {text('address', t.vmAddress, 'user@10.0.0.5')}
+        {text('port', t.vmPort, '22')}
+        {text('name', t.vmName, 'build-vm')}
+        {problem && 'exists' in problem ? (
+          <Text size="xs" tone="danger">
+            {t.vmExists(problem.exists)}
+          </Text>
+        ) : null}
+        {failed ? (
+          <Callout tone="danger" title={t.notConnected}>
+            <Failure snapshot={failed} />
+          </Callout>
+        ) : null}
+        {read(testing) ? <Spinner label={t.testing} /> : null}
+        <Row gap="xs" wrap>
+          <Button size="xs" disabled={read(testing)} onPress={testVm}>
+            {failed ? t.testAgain : t.testAndSave}
+          </Button>
+          {failed ? (
+            <Button size="xs" variant="outline" onPress={() => saveVm(failed)}>
+              {t.saveAnyway}
+            </Button>
+          ) : null}
+          <Button size="xs" variant="ghost" onPress={closeForm}>
+            {t.cancel}
+          </Button>
+        </Row>
+      </Stack>
+    </Card>
+  )
+}
+
+function ConfirmRemoval({ host }: { host: HostEntry }) {
+  const t = words()
+  const { saved } = host
+  if (saved === null || read(removing) !== saved) return null
+  return (
+    <Callout tone="warning" title={t.removeVm}>
+      <Text size="xs">{t.removeAsk(host.label)}</Text>
+      <Row gap="xs">
+        <Button size="xs" tone="danger" onPress={() => removeVm(saved)}>
+          {t.remove}
+        </Button>
+        <Button size="xs" variant="ghost" onPress={() => set(removing, null)}>
+          {t.cancel}
+        </Button>
+      </Row>
+    </Callout>
+  )
+}
+
 export default function Panel() {
   const t = words()
   const snapshot = read(latest)
   const loading = read(busy)
   const text = read(typed)
+  const vm = read(form)
+  const host = currentHost()
   const server = snapshot?.server ?? (snapshot ? (read(lastGood)?.server ?? null) : null)
   if (read(language) === null) return <Skeleton lines={6} label="Server Monitor" />
   return (
@@ -575,6 +812,13 @@ export default function Panel() {
       <Stack gap="xs">
         <Row justify="between" gap="sm">
           <Picker />
+          {host?.saved ? (
+            <IconButton
+              icon="delete"
+              label={t.removeVm}
+              onPress={() => set(removing, host.saved)}
+            />
+          ) : null}
           <IconButton
             icon="refresh"
             label={loading ? t.refreshing : t.refresh}
@@ -583,12 +827,18 @@ export default function Panel() {
           />
         </Row>
         <Text size="xs" muted>
-          {snapshot
-            ? (snapshot.failure ? t.triedAt : t.updatedAt)(clock(snapshot.at))
-            : loading
-              ? t.connecting
-              : ''}
+          {[
+            snapshot
+              ? (snapshot.failure ? t.triedAt : t.updatedAt)(clock(snapshot.at))
+              : loading
+                ? t.connecting
+                : '',
+            host?.via ? t.via(host.via) : ''
+          ]
+            .filter(Boolean)
+            .join(' · ')}
         </Text>
+        {host ? <ConfirmRemoval host={host} /> : null}
         {read(saveError) ? (
           <Text size="xs" tone="warning">
             {t.saveFailed}
@@ -596,6 +846,7 @@ export default function Panel() {
         ) : null}
         {text !== null ? <OtherServer text={text} /> : null}
         {text !== null ? <Guide open={false} /> : null}
+        {vm ? <VmFields values={vm} /> : null}
       </Stack>
       <Notices snapshot={snapshot} />
       {!snapshot && loading ? <Skeleton lines={6} label={t.loading} /> : null}
@@ -605,7 +856,7 @@ export default function Panel() {
             title={t.noServer}
             description={t.noServerHelp}
           />
-          {text === null ? <Guide open /> : null}
+          {text === null && !vm ? <Guide open /> : null}
         </>
       ) : !snapshot && !loading && !read(workerError) ? (
         <EmptyState title={t.noData} description={t.noDataHelp} />

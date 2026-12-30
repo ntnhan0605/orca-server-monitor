@@ -244,3 +244,73 @@ test('follows Orca\'s language, and the setting when it changes', async () => {
   panel = await mount(panelModule, { host, locale: 'vi' })
   assert.ok(panel.find({ text: 'Cổng đang forward' }))
 })
+
+test('adds a VM through a jump host, also when it cannot be reached, and removes it', async () => {
+  const VM = 'mac>ops@198.51.100.7'
+  const vms: { target: string; name: string }[] = []
+  let selected = fx.TARGET
+  const asked: string[] = []
+  const list = async () => ({
+    base: fx.TARGET,
+    selected,
+    hosts: await listHosts(fx.fakeRun(), fx.TARGET, null, fx.files, vms)
+  })
+  const refusedKey = { probe: fx.bad(255, 'ops@198.51.100.7: Permission denied (publickey).') }
+  const host = mockHost({
+    settings: { language: 'en' },
+    requests: {
+      'monitor.hosts': list,
+      'monitor.refresh': ({ target }) => {
+        asked.push(target!)
+        return collect(target!, { run: fx.fakeRun() })
+      },
+      'monitor.testVm': async ({ port }) =>
+        port === '99999'
+          ? { error: 'port' as const }
+          : { snapshot: await collect(VM, { run: fx.fakeRun(refusedKey) }) },
+      'monitor.saveVm': async ({ name }) => {
+        vms.push({ target: VM, name })
+        selected = VM
+        return list()
+      },
+      'monitor.removeVm': async () => {
+        vms.pop()
+        selected = fx.TARGET
+        return list()
+      }
+    }
+  })
+  panel = await mount(panelModule, { host })
+  const view = panel
+  const server = { label: 'Server' }
+  await view.select(server, ' add-vm')
+  await view.select({ label: 'Jump host', type: 'Select' }, 'mac')
+  await view.type({ label: 'VM, as the jump host sees it', type: 'Input' }, 'ops@198.51.100.7')
+  await view.type({ label: 'Short name (optional)', type: 'Input' }, 'build')
+  await view.type({ label: 'Port (22 if empty)', type: 'Input' }, '99999')
+  await view.press({ text: 'Test and save' })
+  assert.equal(JSON.stringify(view.tree()).includes('Enter a number from 1 to 65535.'), true)
+  assert.equal(view.find({ text: 'Save anyway' }), null)
+
+  await view.type({ label: 'Port (22 if empty)', type: 'Input' }, '22', { replace: true })
+  await view.press({ text: 'Test and save' })
+  assert.ok(view.find({ text: /The VM did not accept the SSH key/ }))
+  assert.equal(vms.length, 0)
+  await view.press({ text: 'Save anyway' })
+  assert.equal(view.valueOf(server), VM)
+  assert.equal(view.find({ text: 'Test and save' }), null)
+  assert.ok(view.find({ text: /^Tried at .* · via mac$/ }))
+  // The test's result is shown; the VM is not contacted a second time for it.
+  assert.equal(asked.includes(VM), false)
+
+  await view.press({ label: 'Remove this VM' })
+  assert.equal(vms.length, 1)
+  await view.press({ text: 'Cancel' })
+  assert.equal(view.find({ text: /Remove build from the list/ }), null)
+  await view.press({ label: 'Remove this VM' })
+  await view.press({ text: 'Remove' })
+  assert.equal(vms.length, 0)
+  assert.equal(view.valueOf(server), fx.TARGET)
+  assert.equal(view.find({ label: 'Remove this VM' }), null)
+  clean(view)
+})

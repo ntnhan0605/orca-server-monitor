@@ -2,7 +2,7 @@ import { assert, test } from 'orca/testing'
 import { collect, failureOf, sshArgs } from './collect.ts'
 import * as fx from './fixtures.ts'
 import { PROBE } from './probe.ts'
-import { isValidTarget } from './target.ts'
+import { isValidTarget, parseTarget } from './target.ts'
 
 const byPort = (snapshot: Awaited<ReturnType<typeof collect>>) =>
   Object.fromEntries(snapshot.ports.map((row) => [row.key, row]))
@@ -124,7 +124,7 @@ test('the probe is read-only and never asks for command lines or environments', 
   assert.equal(/\b(kill|rm|mv|cp|tee|touch|mktemp|sudo|systemctl)\b/.test(PROBE), false)
   assert.deepEqual(PROBE.match(/docker (?!docker)\w+/g), ['docker ps'])
   assert.deepEqual([...new Set(PROBE.match(/>\s*[^\s);]+/g))], ['>/dev/null', '>&1'])
-  assert.ok(sshArgs('x').includes('ControlPath=none'))
+  assert.ok(sshArgs(parseTarget('x')!, '/c').includes('ControlPath=none'))
 })
 
 test('a host without docker keeps every other section and is not "partial"', async () => {

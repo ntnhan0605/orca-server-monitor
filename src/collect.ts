@@ -1,18 +1,21 @@
 // Runs the commands of one refresh. Every command is an argv array: no local shell is involved.
 import { spawn } from 'node:child_process'
+import { jumpServer, resolveSsh, serverId } from './identity.ts'
 import { joinPorts, type Tunnel } from './join.ts'
 import {
   looseForwards,
   parseLsof,
   parsePs,
   parseSshArgs,
-  parseSshConfig,
-  type SshConfig
+  type Forward,
+  type SshConfig,
+  type SshSockets
 } from './parse-local.ts'
 import { parseServer } from './parse-server.ts'
 import { PROBE } from './probe.ts'
 import type { Missing, Process, ServerFailure, Snapshot } from './protocol.ts'
-import { isValidTarget } from './target.ts'
+import { sshConfigFile } from './ssh-config.ts'
+import { hopArgs, parseHop, parseTarget, routeArgs, terminalCommand, type Route } from './target.ts'
 
 export type RunResult = {
   /** Null when the command did not start or was stopped. */
@@ -26,6 +29,8 @@ export type Run = (file: string, args: readonly string[], options: RunOptions) =
 
 const MAX_OUTPUT = 4 * 1024 * 1024
 const SSH_TIMEOUT_MS = 25_000
+/** Two connections and two logins, one after the other. */
+const JUMP_TIMEOUT_MS = 45_000
 const TOP = 6
 
 export const run: Run = (file, args, { input, timeoutMs, signal }) =>
@@ -79,10 +84,11 @@ export const run: Run = (file, args, { input, timeoutMs, signal }) =>
   })
 
 /** A fresh connection that opens no forwards, shares no existing one and never prompts. */
-export function sshArgs(target: string): string[] {
+export function sshArgs(route: Route, configFile: string, jumped = route.jump !== null): string[] {
   const options = [
     'BatchMode=yes',
-    'ConnectTimeout=8',
+    // Through a jump host this also covers the time the jump host takes to reach the VM.
+    `ConnectTimeout=${jumped ? 20 : 8}`,
     'ConnectionAttempts=1',
     'ServerAliveInterval=5',
     'ServerAliveCountMax=2',
@@ -95,13 +101,35 @@ export function sshArgs(target: string): string[] {
     'RemoteCommand=none',
     'UpdateHostKeys=no'
   ]
-  return ['-T', ...options.flatMap((option) => ['-o', option]), '--', target, 'sh -s']
+  const fixed = options.flatMap((option) => ['-o', option])
+  return ['-T', '-F', configFile, ...fixed, ...routeArgs(route), 'sh -s']
 }
 
-export function failureOf(result: RunResult): ServerFailure {
+/**
+ * Which hop failed. The ssh to the jump host writes to the same stderr; when it ends early the
+ * outer ssh adds "Connection closed by UNKNOWN port 65535", since it knows no address itself.
+ */
+function jumpFailure(text: string): ServerFailure {
+  if (/administratively prohibited/i.test(text)) return 'jump_forbidden'
+  if (/stdio forwarding failed|channel \d+: open failed/i.test(text)) return 'vm_unreachable'
+  const atJump = /closed by UNKNOWN port/i.test(text)
+  if (/identification has changed/i.test(text)) {
+    return atJump ? 'jump_host_key_changed' : 'vm_host_key_changed'
+  }
+  if (/host key verification failed/i.test(text)) return atJump ? 'jump_host_key' : 'vm_host_key'
+  if (/permission denied|too many authentication failures/i.test(text)) {
+    return atJump ? 'jump_auth' : 'vm_auth'
+  }
+  if (/connection to UNKNOWN port \d+ timed out/i.test(text)) return 'vm_unreachable'
+  const reason = /connect to host|could not resolve hostname|timed out|no route|unreachable/i
+  return atJump && reason.test(text) ? 'jump_unreachable' : 'vm_unreachable'
+}
+
+export function failureOf(result: RunResult, jumped = false): ServerFailure {
   if (result.problem === 'missing') return 'ssh_missing'
   if (result.problem === 'timeout') return 'timeout'
   const text = result.stderr
+  if (jumped && result.code === 255) return jumpFailure(text)
   if (/host key verification failed|identification has changed/i.test(text)) return 'host_key'
   if (/permission denied|too many authentication failures/i.test(text)) return 'auth'
   if (/could not resolve hostname/i.test(text)) return 'dns'
@@ -110,21 +138,20 @@ export function failureOf(result: RunResult): ServerFailure {
   return result.code === 255 ? 'unreachable' : 'probe_failed'
 }
 
-export async function resolveSsh(run: Run, args: readonly string[]): Promise<SshConfig | null> {
-  const result = await run('ssh', ['-G', ...args], { timeoutMs: 5000 })
-  return result.code === 0 ? parseSshConfig(result.stdout) : null
-}
-
-/** This Mac's tunnels to `target`; null when lsof, ps or ssh -G could not tell. */
+/**
+ * This Mac's tunnels to the server; null when lsof, ps or ssh -G could not tell. `vmHosts` are the
+ * addresses of known VMs behind it: a forward to one of those belongs to the VM.
+ */
 export async function readTunnels(
   run: Run,
-  target: string
+  route: Route,
+  wanted: SshConfig | null,
+  vmHosts: readonly string[] = []
 ): Promise<{ tunnels: Tunnel[] | null; targetHost: string }> {
-  const [wanted, lsof] = await Promise.all([
-    resolveSsh(run, ['--', target]),
-    run('lsof', ['-nP', '-a', '-c', '/^ssh$/', '-iTCP', '-F', 'pfnT'], { timeoutMs: 8000 })
-  ])
-  const targetHost = wanted?.host ?? target.replace(/^.*@/, '').toLowerCase()
+  const lsof = await run('lsof', ['-nP', '-a', '-c', '/^ssh$/', '-iTCP', '-F', 'pfnT'], {
+    timeoutMs: 8000
+  })
+  const targetHost = wanted?.host ?? route.host.toLowerCase()
   const unreadable = { tunnels: null, targetHost }
   // lsof exits 1 both for "no match" and for errors; only errors write to stderr.
   const none = lsof.code === 1 && lsof.stdout === '' && lsof.stderr.trim() === ''
@@ -137,6 +164,16 @@ export async function readTunnels(
   const commandLines = parsePs(ps.stdout)
   if (ps.problem || commandLines.size === 0) return unreadable
 
+  const [wantedId, jump] = await Promise.all([
+    serverId(run, wanted),
+    wanted.proxyJump ? jumpServer(run, wanted.proxyJump) : null
+  ])
+  const ownNames = new Set([targetHost, route.host.toLowerCase()])
+  const toVm = new Set(vmHosts.map((host) => host.toLowerCase()))
+  const connectsTo = (holder: SshSockets, config: SshConfig | null | undefined) =>
+    Boolean(config && !config.proxyJump && !config.proxyCommand) &&
+    holder.peers.some((p) => p.address === config!.host && p.port === config!.port)
+
   const tunnels: Tunnel[] = []
   for (const holder of holders) {
     const commandLine = commandLines.get(holder.pid)
@@ -147,19 +184,27 @@ export async function readTunnels(
       destination && !destination.startsWith('-')
         ? await resolveSsh(run, [...options, '--', destination])
         : null
-    const samePeer = holder.peers.some((p) => p.address === wanted.host && p.port === wanted.port)
-    if (config?.identity !== wanted.identity && !samePeer) continue
+    const id = config && (await serverId(run, config))
+    const own = id === wantedId || connectsTo(holder, wanted)
+    // `ssh -L 8080:<vm>:80 jump`: the jump host's connection, but a forward to the VM.
+    const throughJump = !own && jump !== null && (id === jump.id || connectsTo(holder, jump.config))
+    if (!own && !throughJump) continue
 
-    const declared = config?.identity === wanted.identity ? config.forwards : []
+    const belongs = (forward: Forward) => {
+      const host = forward.remoteHost.toLowerCase()
+      return throughJump ? ownNames.has(host) : !toVm.has(host)
+    }
+    const declared = id === wantedId || throughJump ? (config?.forwards ?? []) : []
     const known = [...declared, ...looseForwards(commandLine)]
     const ports = new Set(holder.listen.map((l) => l.port))
     for (const localPort of ports) {
       if (config?.socks.includes(localPort)) continue
       const forward = known.find((f) => f.localPort === localPort) ?? null
+      if (forward ? !belongs(forward) : throughJump) continue
       tunnels.push({ localPort, listening: true, forward })
     }
     for (const forward of declared) {
-      if (!ports.has(forward.localPort)) {
+      if (!ports.has(forward.localPort) && belongs(forward)) {
         tunnels.push({ localPort: forward.localPort, listening: false, forward })
       }
     }
@@ -181,20 +226,41 @@ function top(processes: readonly Process[], value: (p: Process) => number): Proc
   return [...processes].sort((a, b) => value(b) - value(a)).slice(0, TOP)
 }
 
+const HOST_KEY = /host_key/
+
+/** What to run in a terminal to look at the key of the hop that failed. */
+function hostKeyCommand(
+  failure: ServerFailure,
+  route: Route,
+  config: SshConfig | null
+): string | null {
+  if (!HOST_KEY.test(failure)) return null
+  if (!failure.startsWith('jump')) return terminalCommand(routeArgs(route))
+  const hop = parseHop((route.jump ?? config?.proxyJump ?? '').split(',')[0]!)
+  return hop && terminalCommand(hopArgs(hop))
+}
+
 export async function collect(
   target: string,
-  options: { run?: Run; signal?: AbortSignal } = {}
+  options: { run?: Run; signal?: AbortSignal; vmHosts?: readonly string[]; configFile?: string } = {}
 ): Promise<Snapshot> {
   const started = Date.now()
   const execute: Run = (file, args, opts) =>
     (options.run ?? run)(file, args, { ...opts, signal: options.signal })
-  const base = { target, server: null, ports: [], missing: [] as Missing[] }
-  if (!isValidTarget(target)) {
-    return { ...base, at: started, durationMs: 0, failure: 'invalid_target' }
-  }
+  const base = { target, server: null, ports: [], missing: [] as Missing[], command: null }
+  const route = parseTarget(target)
+  if (!route) return { ...base, at: started, durationMs: 0, failure: 'invalid_target' }
+  const [config, configFile] = await Promise.all([
+    resolveSsh(execute, routeArgs(route)),
+    options.configFile ?? sshConfigFile()
+  ])
+  const jumped = route.jump !== null || config?.proxyJump != null
   const [local, ssh] = await Promise.all([
-    readTunnels(execute, target),
-    execute('ssh', sshArgs(target), { input: PROBE, timeoutMs: SSH_TIMEOUT_MS })
+    readTunnels(execute, route, config, options.vmHosts),
+    execute('ssh', sshArgs(route, configFile, jumped), {
+      input: PROBE,
+      timeoutMs: jumped ? JUMP_TIMEOUT_MS : SSH_TIMEOUT_MS
+    })
   ])
   const parsed = parseServer(ssh.stdout)
   const missing: Missing[] = local.tunnels ? [] : ['tunnels']
@@ -205,6 +271,7 @@ export async function collect(
     if (!parsed.processes || parsed.processes.every((p) => p.cpu === null)) missing.push('processes')
     if (Object.values(host).some((value) => value === null)) missing.push('host')
   }
+  const failure = parsed ? null : failureOf(ssh, jumped)
   return {
     target,
     at: Date.now(),
@@ -225,7 +292,8 @@ export async function collect(
       os: parsed.os,
       absent: parsed.absent
     },
-    failure: parsed ? null : failureOf(ssh),
+    failure,
+    command: failure && hostKeyCommand(failure, route, config),
     missing
   }
 }

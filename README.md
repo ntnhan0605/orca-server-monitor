@@ -71,10 +71,20 @@ The list comes from `~/.ssh/config`; there is nothing else to fill in.
 
 Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, GitHub, GitLab and similar) are left out, and names for the same server are merged into one.
 
+### A VM behind a jump host
+
+In the server list choose **Add a VM through a jump host…**, pick the jump host, and enter the VM as `user@host`, the way the jump host reaches it. **Test and save** connects once and saves the VM; if it cannot be reached you can still save it. Saved VMs are listed under their jump host and removed with the bin button. They are kept in the plugin's own settings, never in `~/.ssh/config`.
+
+A server that already has `ProxyJump` in `~/.ssh/config` needs none of this. It shows "via" its jump host.
+
+This computer logs in to both machines with its own SSH key, using OpenSSH's `ProxyJump`. Keys are not copied or forwarded, and host keys are always checked. When one is not trusted yet, the panel shows the command to run in a terminal to check it.
+
 | The panel says | What to do |
 | --- | --- |
 | The SSH key was not accepted | Repeat step 2 |
 | The host key is not trusted yet or has changed | Run `ssh` in a terminal. If the key has changed, ask the server's administrator before accepting it |
+| The jump host could not be reached, or did not accept your key | The first hop failed: check the VPN, or that `ssh jump-host` works |
+| The VM did not accept the SSH key | The second hop failed: add your public key to the VM, for example with `ssh-copy-id -o ProxyJump=jump-host user@vm` |
 | Timed out, or no SSH connection | Check the network or your VPN |
 | Docker did not answer | Docker is not running, or your SSH user may not use it |
 
@@ -83,11 +93,13 @@ Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, G
 | Access | Why |
 | --- | --- |
 | Runs its own code with your user account | To run `ssh` to the server you chose, and `lsof`, `ps` and `ssh -G` on this computer to find your forwards. A click on the status bar item runs Orca's own command line, `orca plugin open` (and `orca plugin list` for a development copy), to show the panel |
-| Read and change the plugin's own settings | To remember the chosen server and the language |
+| Read and change the plugin's own settings | To remember the chosen server, the VMs you added and the language |
 
 **Read-only.** On the server it runs one fixed script, [`src/probe.ts`](src/probe.ts), that only reads: nothing is installed or written, and no container, process or tunnel is started, stopped or changed. It sends back short process names, never command lines or environment variables, which can hold secrets.
 
-**Only the chosen server.** The other hosts in the list are never contacted. The plugin sends nothing anywhere else and has no analytics.
+**Only the chosen server.** The other hosts in the list are never contacted. For a VM that means its jump host and the VM.
+
+**One small file.** ssh passes its options to the jump host's connection only through a config file, so the plugin keeps one in the temporary folder, readable by you alone. It turns off prompts and agent forwarding and then includes your `~/.ssh/config`. It holds no keys and is removed when the plugin stops. The plugin sends nothing anywhere else and has no analytics.
 
 ## Limits
 
@@ -95,6 +107,9 @@ Not in the list? Patterns with `*`, `?` or `!` and Git-only hosts (user `git`, G
 - Without root, a Linux server hides the process behind other users' ports. Those show the container that publishes them, else "unknown".
 - A server without `docker` or `ss` shows its other sections and says what is missing.
 - SOCKS (`-D`), remote (`-R`) and Unix-socket forwards are not listed. Only forwards held by `ssh` processes are found, not ones made by other apps.
+- A VM must accept a key from this computer. A key that exists only on the jump host is not used.
+- A jump host that asks for a password or a one-time code cannot be used.
+- A forward to a VM is found in both forms, `ssh -J jump -L … vm` and `ssh -L port:vm-address:port jump`. The second reaches only ports the VM opens to its network.
 - A forward added later through a control socket (`ssh -O forward`) shows "remote port unknown".
 
 ## Develop

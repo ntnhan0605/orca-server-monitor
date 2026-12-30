@@ -66,8 +66,8 @@ SwapFree:         491876 kB`
   )
 ].join('')
 
-export const SSH_G = (host: string, extra = '', user = 'dev') =>
-  `user ${user}\nhostname ${host}\nport 22\nclearallforwardings no\n${extra}`
+export const SSH_G = (host: string, extra = '', user = 'dev', port = 22) =>
+  `user ${user}\nhostname ${host}\nport ${port}\nclearallforwardings no\n${extra}`
 
 export const TUNNEL =
   'ssh -f -N -o BatchMode=yes -o ExitOnForwardFailure=yes ' +
@@ -108,6 +108,8 @@ const HOSTS: Record<string, [string, string]> = {
   '192.0.2.10': ['dev', '192.0.2.10'],
   mac: ['someone', '192.0.2.20'],
   '192.0.2.20': ['someone', '192.0.2.20'],
+  inner: ['ops', '198.51.100.7'],
+  gate: ['jumper', '192.0.2.30'],
   'github-work': ['git', 'github.com'],
   'github.com': ['me', 'github.com'],
   'code.example.vn': ['git', 'code.example.vn']
@@ -128,12 +130,17 @@ Match host dev-box
 /** Turns -L values into the `localforward` lines `ssh -G` prints for them. */
 function sshG(args: readonly string[]): string {
   const destination = args.at(-1)!
+  const after = (flag: string) => args[args.indexOf(flag) + 1]
+  const jump = args.includes('-J') ? after('-J') : destination === 'inner' ? 'mac' : null
+  const port = args.includes('-p') ? Number(after('-p')) : 22
   const [user, host] = HOSTS[destination] ?? ['', destination.replace(/^.*@/, '')]
   const forwards = args.flatMap((arg, i) => {
     const m = args[i - 1] === '-L' ? /^(?:([^:]+):)?(\d+):([^:]+):(\d+)$/.exec(arg) : null
     return m ? [`localforward ${m[1] ? `[${m[1]}]:${m[2]}` : m[2]} [${m[3]}]:${m[4]}`] : []
   })
-  return SSH_G(host, forwards.join('\n'), user || (/^(.*)@/.exec(destination)?.[1] ?? 'me'))
+  const via = jump ? [`proxyjump ${jump}`] : []
+  const name = user || (/^(.*)@/.exec(destination)?.[1] ?? 'me')
+  return SSH_G(host, [...via, ...forwards].join('\n'), name, port)
 }
 
 export type FakeCall = { file: string; args: readonly string[]; input?: string }

@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "server-monitor",
   "name": "Server Monitor",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "See your remote dev server in Orca's sidebar over SSH: port forwarding (which ports are forwarded, missing or dead), Docker containers and their health, top processes, CPU load, RAM, swap and disk. Read-only: nothing to install on the server. English and Vietnamese.",
   "license": "MIT",
   "repository": "https://github.com/ntnhan0605/orca-server-monitor",

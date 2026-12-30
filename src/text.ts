@@ -1,6 +1,7 @@
 // Which language to show, and the shape both languages fill in.
 import { en } from './en.ts'
 import type { Missing, ServerFailure } from './protocol.ts'
+import type { VmField } from './target.ts'
 import { vi } from './vi.ts'
 
 export type Language = 'en' | 'vi'
@@ -23,6 +24,10 @@ export type Messages = {
   open: Record<'no_cli' | 'timeout' | 'failed', string>
   units: Record<'day' | 'hour' | 'minute' | 'second', string>
   decimalPoint: string
+  vmError: Record<VmField, string>
+  via: Fill
+  vmExists: Fill
+  removeAsk: Fill
   updatedAt: Fill
   triedAt: Fill
   oldData: Fill
@@ -52,6 +57,9 @@ export type Messages = {
   | 'view' | 'cancel' | 'refresh' | 'refreshing' | 'connecting' | 'saveFailed' | 'loading'
   | 'noServer' | 'noServerHelp' | 'noData' | 'noDataHelp' | 'workerSilent' | 'workerSilentHelp'
   | 'unreadable' | 'partial'
+  | 'hostKeyHelp' | 'addVm' | 'vmTitle' | 'vmHelp' | 'jumpHost' | 'chooseJump' | 'typeJump'
+  | 'jumpAddress' | 'vmAddress' | 'vmPort' | 'vmName' | 'testAndSave' | 'testing' | 'testAgain'
+  | 'saveAnyway' | 'notConnected' | 'remove' | 'removeVm'
   | 'guide' | 'guideConfig' | 'guideKey' | 'guideTest' | 'guideChoose'
   | 'resources' | 'unknownValue' | 'load' | 'ramAvailable' | 'none' | 'disk' | 'uptime'
   | 'forwardedPorts' | 'tunnelsUnread' | 'noTunnels' | 'noSs' | 'portsUnread'

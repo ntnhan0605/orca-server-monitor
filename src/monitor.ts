@@ -1,6 +1,7 @@
 // Keeps the status bar item current for the selected server, with the panel open or closed.
 import type { Snapshot } from './protocol.ts'
 import { loadingItem, noServerItem, statusItem, type StatusItem } from './summary.ts'
+import { parseTarget } from './target.ts'
 import type { Messages } from './text.ts'
 
 const REFRESH_MS = 60_000
@@ -23,7 +24,7 @@ export type MonitorOptions = {
 
 export type Monitor = {
   /** Shows another server at once: no numbers until it answers. '' when none is chosen. */
-  follow(target: string): void
+  follow(target: string, snapshot?: Snapshot): void
   /** Takes a result, whoever asked for it; one for another server is dropped. */
   accept(snapshot: Snapshot): void
   /** Starts a run when one is due. Called every few seconds, so sleep cannot delay it much. */
@@ -97,10 +98,10 @@ export function createMonitor(options: MonitorOptions): Monitor {
     redraw: () => {
       if (target !== null) draw()
     },
-    follow(next) {
+    follow(next, snapshot) {
       if (stopped || next === target) return
       target = next
-      label = next.replace(/^.*@/, '')
+      label = parseTarget(next)?.host ?? next
       latest = null
       lastGoodAt = null
       logged = null
@@ -108,7 +109,9 @@ export function createMonitor(options: MonitorOptions): Monitor {
       running = null
       draw()
       if (!next) return
-      void start(true)
+      // A VM that was just tested has its first result already.
+      if (snapshot) accept(snapshot)
+      else void start(true)
       void options.label(next).then(
         (name) => {
           if (target !== next) return

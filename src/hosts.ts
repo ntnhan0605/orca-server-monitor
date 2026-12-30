@@ -3,10 +3,11 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { resolveSsh, type Run } from './collect.ts'
+import type { Run } from './collect.ts'
+import { jumpServer, resolveSsh, serverId } from './identity.ts'
 import type { SshConfig } from './parse-local.ts'
 import type { HostEntry } from './protocol.ts'
-import { isValidTarget } from './target.ts'
+import { isPlainTarget, isVm, parseTarget, routeArgs, type Vm } from './target.ts'
 
 export type ConfigFiles = {
   home: string
@@ -73,7 +74,7 @@ export async function configHosts(files: ConfigFiles): Promise<string[]> {
       if (!match) continue
       for (const word of words(match[2]!)) {
         if (match[1]!.toLowerCase() === 'host') {
-          if (!/[*?!]/.test(word) && isValidTarget(word)) hosts.add(word)
+          if (!/[*?!]/.test(word) && isPlainTarget(word)) hosts.add(word)
         } else {
           for (const next of await includePaths(word, files)) await visit(next, [...open, path])
         }
@@ -90,31 +91,64 @@ const GIT_HOST =
 const isGitOnly = (config: SshConfig) => config.user === 'git' || GIT_HOST.test(config.host)
 const isAddress = (name: string) => name.includes('@') || /^[\d.]+$|:/.test(name)
 
-/** Merges names that reach the same user, host and port; the default target comes first. */
-export function mergeHosts(
-  base: string,
-  resolved: readonly { name: string; config: SshConfig | null }[]
-): HostEntry[] {
-  const entries = new Map<string, HostEntry>()
-  for (const { name, config } of resolved) {
-    if (name !== base && (!config || isGitOnly(config))) continue
-    const id = config ? `${config.user}|${config.host}|${config.port}` : name
+type Resolved = {
+  target: string
+  /** The saved VM's short name. */
+  name: string | null
+  config: SshConfig | null
+  /** The server and the way there; the user is part of an entry too. */
+  server: string
+  jump: string | null
+}
+
+/** Merges names that reach the same user and server; the default target comes first. */
+function mergeHosts(base: string, resolved: readonly Resolved[]): HostEntry[] {
+  type Draft = HostEntry & { server: string; jump: string | null }
+  const entries = new Map<string, Draft>()
+  for (const { target, name, config, server, jump } of resolved) {
+    if (target !== base && name === null && (!config || isGitOnly(config))) continue
+    const id = config ? `${config.user}|${server}` : target
     const entry = entries.get(id)
     if (entry) {
-      entry.names.push(name)
+      entry.names.push(target)
+      if (name !== null) entry.saved ??= target
       continue
     }
     const port = config && config.port !== 22 ? `:${config.port}` : ''
-    const address = config ? `${config.user}@${config.host}${port}` : name
-    entries.set(id, { target: name, label: address, address, names: [name] })
+    const address = config ? `${config.user}@${config.host}${port}` : target.replace(/^.*>/, '')
+    const host = config?.host ?? parseTarget(target)?.host ?? target
+    const saved = name === null ? null : target
+    const via = config?.proxyJump ?? parseTarget(target)?.jump ?? null
+    const label = name ?? address
+    entries.set(id, {
+      ...{ target, label, address, host, via, saved, server, jump },
+      parent: null,
+      names: [target]
+    })
   }
   for (const entry of entries.values()) {
-    const friendly = entry.names.find((name) => !isAddress(name))
+    const friendly = entry.names.find((name) => !isVm(name) && !isAddress(name))
     if (friendly) entry.label = friendly
     // Connect by the default target as written, else by the name the config gives the host.
     entry.target = entry.names.includes(base) ? base : (friendly ?? entry.names[0]!)
   }
-  return [...entries.values()]
+  // Each VM follows its jump host.
+  const drafts = [...entries.values()]
+  const ordered = new Set<Draft>()
+  const place = (draft: Draft) => {
+    if (ordered.has(draft)) return
+    ordered.add(draft)
+    for (const vm of drafts.filter((other) => other.jump === draft.server)) {
+      vm.parent = draft.target
+      vm.via = draft.label
+      place(vm)
+    }
+  }
+  for (const draft of drafts) {
+    if (!drafts.some((other) => other !== draft && other.server === draft.jump)) place(draft)
+  }
+  drafts.forEach(place)
+  return [...ordered].map(({ server: _server, jump: _jump, ...entry }) => entry)
 }
 
 /** `typed` is a target the person entered, listed too (and merged) while it is selected. */
@@ -122,16 +156,24 @@ export async function listHosts(
   run: Run,
   base: string,
   typed: string | null,
-  files: ConfigFiles = configFiles
+  files: ConfigFiles = configFiles,
+  vms: readonly Vm[] = []
 ): Promise<HostEntry[]> {
-  const names = [...new Set([base, ...(await configHosts(files)), ...(typed ? [typed] : [])])].filter(Boolean)
-  const resolved: { name: string; config: SshConfig | null }[] = []
-  for (let at = 0; at < names.length; at += 8) {
-    const batch = names.slice(at, at + 8).map(async (name) => ({
-      name,
-      config: isValidTarget(name) ? await resolveSsh(run, ['--', name]) : null
-    }))
-    resolved.push(...(await Promise.all(batch)))
+  const known = new Map(vms.map((vm) => [vm.target, vm.name]))
+  const targets = [base, ...(await configHosts(files)), ...known.keys(), ...(typed ? [typed] : [])]
+  const list = [...new Set(targets)].filter(Boolean)
+  const resolve = async (target: string): Promise<Resolved> => {
+    const route = parseTarget(target)
+    const config = route && (await resolveSsh(run, routeArgs(route)))
+    const [server, jump] = await Promise.all([
+      config ? serverId(run, config) : target,
+      config?.proxyJump ? jumpServer(run, config.proxyJump) : null
+    ])
+    return { target, name: known.get(target) ?? null, config, server, jump: jump?.id ?? null }
+  }
+  const resolved: Resolved[] = []
+  for (let at = 0; at < list.length; at += 8) {
+    resolved.push(...(await Promise.all(list.slice(at, at + 8).map(resolve))))
   }
   return mergeHosts(base, resolved)
 }

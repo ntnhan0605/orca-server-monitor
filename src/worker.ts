@@ -4,12 +4,13 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { collect, run } from './collect.ts'
-import { listHosts } from './hosts.ts'
+import { collect, run, type Run } from './collect.ts'
+import { configFiles, listHosts, type ConfigFiles } from './hosts.ts'
 import { createMonitor } from './monitor.ts'
 import { once, openPanel, SHOW_COMMAND, type OpenResult } from './open-panel.ts'
-import type { Snapshot } from './protocol.ts'
-import { isValidTarget } from './target.ts'
+import type { HostEntry, HostList, Snapshot } from './protocol.ts'
+import { removeSshConfigFile } from './ssh-config.ts'
+import { isValidTarget, isVm, parseVm, savedVms, type Vm, type VmField, type VmInput } from './target.ts'
 import { MESSAGES, pickLanguage } from './text.ts'
 
 type Read = (target: string, signal: AbortSignal) => Promise<Snapshot>
@@ -57,36 +58,53 @@ export function createRefresher(
   }
 }
 
-/** The default target from Settings and the server chosen in the panel; '' when there is none. */
-export async function readChoice(
-  orca: Pick<OrcaWorkerApi, 'settings'>
-): Promise<{ base: string; selected: string }> {
-  const [configured, saved] = await Promise.all([
+export type Choice = { base: string; selected: string; vms: Vm[] }
+
+/** The default target from Settings, the server chosen in the panel ('' when none) and the VMs. */
+export async function readChoice(orca: Pick<OrcaWorkerApi, 'settings'>): Promise<Choice> {
+  const [configured, saved, stored] = await Promise.all([
     orca.settings.get('target'),
-    orca.settings.get('selected')
+    orca.settings.get('selected'),
+    orca.settings.get('vms')
   ])
   const base = typeof configured === 'string' ? configured.trim() : ''
+  const vms = savedVms(stored)
   const choice = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : null
-  const valid = choice?.base === base && isValidTarget(choice.target)
-  return { base, selected: valid ? String(choice.target) : base }
+  const target = choice?.base === base ? choice.target : undefined
+  // A VM that was removed cannot stay selected.
+  const valid = isValidTarget(target) && (!isVm(target) || vms.some((vm) => vm.target === target))
+  return { base, selected: valid ? target : base, vms }
 }
+
+const splitPort = (address: string) => [address, /[^:]:(\d+)$/.exec(address)?.[1] ?? '22'] as const
 
 const STATUS_ITEM = 'summary'
 const CHECK_MS = 5000
 
-/** Lets a test stand in for the Orca CLI. */
-export const testing: { openPanel: (() => Promise<OpenResult>) | null } = { openPanel: null }
+/** Lets a test stand in for the Orca CLI, for every other command and for ~/.ssh. */
+export const testing: {
+  openPanel: (() => Promise<OpenResult>) | null
+  run: Run | null
+  files: ConfigFiles | null
+} = { openPanel: null, run: null, files: null }
 
 let stopping = new AbortController()
 
 export default function activate(orca: OrcaWorkerApi): void {
   stopping = new AbortController()
   const stopped = stopping.signal
+  /** The last list made; it says which VMs are behind which jump host. */
+  let listed: HostEntry[] = []
+  const vmHosts = (target: string) => {
+    const server = listed.find((entry) => entry.names.includes(target))
+    return listed.filter((e) => server && e.parent === server.target).map((e) => e.host)
+  }
   const refresh = createRefresher((target, signal) =>
-    collect(target, { signal: AbortSignal.any([signal, stopped]) })
+    collect(target, { run: testing.run ?? run, signal: AbortSignal.any([signal, stopped]), vmHosts: vmHosts(target) })
   )
   const runHere: typeof run = (file, args, options) =>
-    run(file, args, { ...options, signal: stopped })
+    (testing.run ?? run)(file, args, { ...options, signal: stopped })
+  const files = testing.files ?? configFiles
 
   let language = pickLanguage(undefined, undefined)
   const readLanguage = async () => {
@@ -98,11 +116,17 @@ export default function activate(orca: OrcaWorkerApi): void {
     monitor.redraw()
   }
 
+  const list = async (choice: Choice, typed = choice.selected): Promise<HostList> => {
+    const { base, selected, vms } = choice
+    listed = await listHosts(runHere, base, typed, files, vms)
+    return { base, selected, hosts: listed }
+  }
+
   // Orca keeps this worker running for the status bar item, so it works with the panel closed.
   const monitor = createMonitor({
     refresh: (target, takeOver) => refresh(target, undefined, takeOver),
     label: async (target) => {
-      const hosts = await listHosts(runHere, (await readChoice(orca)).base, target)
+      const { hosts } = await list(await readChoice(orca), target)
       const host = hosts.find((entry) => entry.names.includes(target))
       return host?.label ?? target
     },
@@ -164,12 +188,63 @@ export default function activate(orca: OrcaWorkerApi): void {
     return snapshot
   })
   orca.panels.handle('monitor.hosts', async () => {
-    const { base, selected } = await readChoice(orca)
-    return { base, selected, hosts: await listHosts(runHere, base, selected) }
+    return list(await readChoice(orca))
+  })
+
+  /** Checks the form, and that the VM is not in the list yet. */
+  type Prepared = { vm: Vm; choice: Choice } | { error: VmField } | { exists: string }
+  const prepare = async (input: VmInput): Promise<Prepared> => {
+    const parsed = parseVm(input)
+    if ('error' in parsed) return parsed
+    const choice = await readChoice(orca)
+    const before = await listHosts(runHere, choice.base, choice.selected, files, choice.vms)
+    const after = await listHosts(runHere, choice.base, choice.selected, files, [
+      ...choice.vms,
+      parsed.vm
+    ])
+    const added = after.find((entry) => entry.names.includes(parsed.vm.target))
+    const same = before.find((entry) => entry.names.some((name) => added?.names.includes(name)))
+    if (same) return { exists: same.label }
+    // known_hosts goes by address: another server with this one needs a host key of its own.
+    const [, port] = splitPort(added?.address ?? '')
+    const shared = before.some((e) => e.host === added?.host && splitPort(e.address)[1] === port)
+    const own = parseVm(input, shared)
+    return 'vm' in own ? { vm: own.vm, choice } : own
+  }
+  let tested: Snapshot | null = null
+  orca.panels.handle('monitor.testVm', async (input, { signal }) => {
+    const ready = await prepare(input)
+    if (!('vm' in ready)) return ready
+    tested = null
+    tested = await refresh(ready.vm.target, signal, true)
+    return { snapshot: tested }
+  })
+  orca.panels.handle('monitor.saveVm', async (input) => {
+    const ready = await prepare(input)
+    if (!('vm' in ready)) return ready
+    const { vm, choice } = ready
+    const vms = [...choice.vms, vm]
+    await orca.settings.set('vms', vms)
+    await orca.settings.set('selected', { target: vm.target, base: choice.base })
+    const answer = await list({ ...choice, vms, selected: vm.target })
+    monitor.follow(vm.target, tested?.target === vm.target ? tested : undefined)
+    return answer
+  })
+  orca.panels.handle('monitor.removeVm', async ({ target }) => {
+    const choice = await readChoice(orca)
+    const vms = choice.vms.filter((vm) => vm.target !== target)
+    await orca.settings.set('vms', vms)
+    const selected = choice.selected === target ? choice.base : choice.selected
+    if (selected !== choice.selected) {
+      await orca.settings.set('selected', { target: selected, base: choice.base })
+    }
+    if (monitor.target() === target) monitor.follow(selected)
+    return list({ ...choice, vms, selected })
   })
 }
 
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
   // Ends this plugin's own ssh, lsof and ps, nothing else.
   stopping.abort()
+  await removeSshConfigFile()
 }

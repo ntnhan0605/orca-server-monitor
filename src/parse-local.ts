@@ -14,10 +14,12 @@ export type Forward = {
   remotePort: number
 }
 export type SshConfig = {
-  identity: string
   user: string
   host: string
   port: number
+  /** As written: a name, user@host:port, or a comma-separated list. */
+  proxyJump: string | null
+  proxyCommand: string | null
   forwards: Forward[]
   socks: number[]
 }
@@ -132,9 +134,20 @@ export function parseSshConfig(output: string): SshConfig | null {
   const host = values.get('hostname')?.toLowerCase()
   if (!host) return null
   const port = Number(values.get('port') ?? 22)
-  const via = `${values.get('proxyjump') ?? ''}|${values.get('proxycommand') ?? ''}`
+  const set = (key: string) => {
+    const value = values.get(key)
+    return value && value !== 'none' ? value : null
+  }
   const user = values.get('user') ?? ''
-  return { identity: `${host}|${port}|${via}`, user, host, port, forwards, socks }
+  return {
+    user,
+    host,
+    port,
+    proxyJump: set('proxyjump'),
+    proxyCommand: set('proxycommand'),
+    forwards,
+    socks
+  }
 }
 
 /** A -L value on its own: "[bind:]port:host:hostport", with IPv6 in brackets. */

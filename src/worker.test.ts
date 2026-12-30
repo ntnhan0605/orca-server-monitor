@@ -86,8 +86,8 @@ test('the saved choice holds until the default target changes', async () => {
   const choice = (settings: Record<string, string | { target: string; base: string }>) =>
     main.readChoice({ settings: { get: async (key: string) => settings[key] } } as never)
   const saved = { target: 'mac', base: 'a@b' }
-  assert.deepEqual(await choice({ target: 'a@b', selected: saved }), { base: 'a@b', selected: 'mac' })
-  assert.deepEqual(await choice({ target: 'new', selected: saved }), { base: 'new', selected: 'new' })
+  assert.deepEqual(await choice({ target: 'a@b', selected: saved }), { base: 'a@b', selected: 'mac', vms: [] })
+  assert.deepEqual(await choice({ target: 'new', selected: saved }), { base: 'new', selected: 'new', vms: [] })
   const unsafe = { target: '-oProxyCommand=x', base: 'a@b' }
   assert.equal((await choice({ target: 'a@b', selected: unsafe })).selected, 'a@b')
 })

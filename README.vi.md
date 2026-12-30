@@ -47,10 +47,20 @@ Plugin đọc danh sách máy từ `~/.ssh/config`, không cần khai báo ở �
 
 Không thấy máy trong danh sách? Các mẫu có `*`, `?` hoặc `!` và máy chỉ dùng cho Git (user `git`, GitHub, GitLab…) được bỏ qua; các tên trỏ về cùng một máy được gộp thành một dòng.
 
+### VM sau máy trung gian (jump host)
+
+Trong danh sách máy, chọn **Thêm VM qua máy trung gian…**, chọn máy trung gian rồi nhập VM dạng `user@host`, theo địa chỉ mà máy trung gian thấy. **Thử rồi lưu** kết nối một lần rồi lưu VM; nếu chưa kết nối được bạn vẫn có thể lưu. VM đã lưu nằm dưới máy trung gian của nó, xoá bằng nút thùng rác. Chúng chỉ được lưu trong cài đặt của plugin, không ghi vào `~/.ssh/config`.
+
+Máy đã có `ProxyJump` trong `~/.ssh/config` thì không cần thêm; panel hiện "qua" máy trung gian nào.
+
+Máy của bạn đăng nhập cả hai bằng khoá SSH của chính nó. Khoá không bị chép hay chuyển tiếp đi đâu, và khoá của máy chủ luôn được kiểm tra.
+
 | Panel báo | Cách xử lý |
 | --- | --- |
 | Không đăng nhập được bằng khoá SSH | Làm lại bước 2 |
 | Khoá của máy chủ chưa được tin cậy hoặc đã đổi | Chạy `ssh` trong terminal; nếu báo khoá đã đổi, hỏi người quản trị trước khi chấp nhận |
+| Không tới được máy trung gian, hoặc nó không chấp nhận khoá | Lỗi ở chặng đầu: kiểm tra VPN, hoặc thử `ssh jump-host` |
+| VM không chấp nhận khoá SSH | Lỗi ở chặng sau: thêm khoá công khai của bạn vào VM, ví dụ `ssh-copy-id -o ProxyJump=jump-host user@vm` |
 | Hết thời gian chờ, không kết nối được | Kiểm tra mạng hoặc VPN |
 | Docker trên máy chủ không trả lời | Docker chưa chạy, hoặc tài khoản SSH chưa có quyền dùng Docker |
 

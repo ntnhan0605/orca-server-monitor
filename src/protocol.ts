@@ -1,5 +1,7 @@
 // The panel <-> worker contract, read by src/panel.tsx and src/worker.ts.
 
+import type { VmField, VmInput } from './target.ts'
+
 export type PortState =
   /** Tunnel up and something listens on the server. */
   | 'forwarded'
@@ -71,6 +73,16 @@ export type ServerFailure =
   | 'refused'
   | 'unreachable'
   | 'ssh_missing'
+  // Through a jump host, by the hop that failed.
+  | 'jump_unreachable'
+  | 'jump_auth'
+  | 'jump_host_key'
+  | 'jump_host_key_changed'
+  | 'jump_forbidden'
+  | 'vm_unreachable'
+  | 'vm_auth'
+  | 'vm_host_key'
+  | 'vm_host_key_changed'
   | 'probe_failed'
 
 export type Missing = 'ports' | 'docker' | 'processes' | 'host' | 'tunnels'
@@ -93,6 +105,8 @@ export type Snapshot = {
   ports: PortRow[]
   server: ServerData | null
   failure: ServerFailure | null
+  /** For a host key problem: what to run in a terminal to look at the key. */
+  command: string | null
   /** What could not be read although the server answered (or, for `tunnels`, on this Mac). */
   missing: Missing[]
 }
@@ -107,7 +121,16 @@ export type HostEntry = {
   address: string
   /** Every name that reaches this server. */
   names: string[]
+  host: string
+  /** The jump host's label, when ssh goes through one. */
+  via: string | null
+  /** The jump host's `target`, when it is in the list too. */
+  parent: string | null
+  /** The saved VM's target when it was added in the panel; only those can be removed. */
+  saved: string | null
 }
+
+export type HostList = { hosts: HostEntry[]; selected: string; base: string }
 
 /** What the worker reads from the plugin's settings under `selected`. */
 export type SavedChoice = {
@@ -128,6 +151,17 @@ declare module 'orca' {
       output: Snapshot
     }
     /** The servers to pick from and the selected one. Contacts none of them. */
-    'monitor.hosts': { output: { hosts: HostEntry[]; selected: string; base: string } }
+    'monitor.hosts': { output: HostList }
+    /** Runs the normal probe once against a VM that is not saved yet. */
+    'monitor.testVm': {
+      input: VmInput
+      output: { error: VmField } | { exists: string } | { snapshot: Snapshot }
+    }
+    /** Saves a VM in the plugin's settings and selects it. */
+    'monitor.saveVm': {
+      input: VmInput
+      output: { error: VmField } | { exists: string } | HostList
+    }
+    'monitor.removeVm': { input: { target: string }; output: HostList }
   }
 }
